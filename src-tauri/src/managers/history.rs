@@ -224,8 +224,34 @@ impl HistoryManager {
         post_processed_text: Option<String>,
         post_process_prompt: Option<String>,
     ) -> Result<HistoryEntry> {
+        let title = self.format_timestamp_title(Utc::now().timestamp());
+        self.insert_entry(
+            file_name,
+            title,
+            transcription_text,
+            post_process_requested,
+            post_processed_text,
+            post_process_prompt,
+        )
+    }
+
+    /// Save an entry for an imported audio file, before it is transcribed.
+    /// It is dated now (cleanup keeps the newest entries by timestamp, so an
+    /// old date could drop it at once) and titled after the file.
+    pub fn save_imported_entry(&self, file_name: String, title: String) -> Result<HistoryEntry> {
+        self.insert_entry(file_name, title, String::new(), false, None, None)
+    }
+
+    fn insert_entry(
+        &self,
+        file_name: String,
+        title: String,
+        transcription_text: String,
+        post_process_requested: bool,
+        post_processed_text: Option<String>,
+        post_process_prompt: Option<String>,
+    ) -> Result<HistoryEntry> {
         let timestamp = Utc::now().timestamp();
-        let title = self.format_timestamp_title(timestamp);
 
         let conn = self.get_connection()?;
         conn.execute(

@@ -1,6 +1,6 @@
 use crate::actions::process_transcription_output;
 use crate::managers::{
-    history::{HistoryManager, PaginatedHistory},
+    history::{HistoryEntry, HistoryManager, PaginatedHistory},
     transcription::TranscriptionManager,
 };
 use serde::Serialize;
@@ -208,6 +208,46 @@ pub async fn retry_history_entry_transcription(
         .map_err(|e| e.to_string())
 }
 
+/// Title for an imported file: its name without the extension.
+pub(crate) fn import_title(path: &std::path::Path) -> String {
+    path.file_stem()
+        .map(|s| s.to_string_lossy().trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "Audio".to_string())
+}
+
+/// Convert an audio file (mp3, m4a/mp4, aac, wav, flac, ogg) into a
+/// recording and add it to History with no text yet. The caller then
+/// transcribes it (`retry_history_entry_transcription`) or processes it as a
+/// meeting. Errors `unsupported-format` and `empty-audio` are matched by the
+/// frontend.
+#[tauri::command]
+#[specta::specta]
+pub async fn import_audio_file(
+    history_manager: State<'_, Arc<HistoryManager>>,
+    path: String,
+) -> Result<HistoryEntry, String> {
+    let hm = Arc::clone(&history_manager);
+    tauri::async_runtime::spawn_blocking(move || -> anyhow::Result<HistoryEntry> {
+        let source = std::path::PathBuf::from(&path);
+        let samples = crate::audio_toolkit::decode_to_16k_mono(&source)?;
+
+        let file_name = format!("handy-{}.wav", chrono::Utc::now().timestamp());
+        let wav_path = hm.recordings_dir().join(&file_name);
+        let written = crate::audio_toolkit::save_wav_file(&wav_path, &samples)
+            .and_then(|_| crate::audio_toolkit::verify_wav_file(&wav_path, samples.len()));
+        if let Err(e) = written {
+            let _ = std::fs::remove_file(&wav_path);
+            return Err(e);
+        }
+
+        hm.save_imported_entry(file_name, import_title(&source))
+    })
+    .await
+    .map_err(|e| format!("Import task panicked: {}", e))?
+    .map_err(|e| e.to_string())
+}
+
 /// Sample rate of the audio returned by `read_wav_samples`.
 const SAMPLE_RATE: usize = 16_000;
 /// Target window length fed to the model per call.
@@ -297,6 +337,13 @@ pub async fn update_recording_retention_period(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn import_title_uses_file_stem() {
+        let path = std::path::Path::new("dir").join("Reunión Q4.m4a");
+        assert_eq!(import_title(&path), "Reunión Q4");
+        assert_eq!(import_title(std::path::Path::new("")), "Audio");
+    }
 
     #[test]
     fn short_audio_is_one_chunk() {
