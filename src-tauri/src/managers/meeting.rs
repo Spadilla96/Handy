@@ -883,6 +883,14 @@ impl MeetingManager {
             };
             let result = utterances.and_then(|utterances| match &source {
                 JobSource::History { entry, name } => {
+                    // An imported file goes straight to a meeting: give its
+                    // history entry the text too, so it doesn't look failed.
+                    let plain = entry
+                        .transcription_text
+                        .trim()
+                        .is_empty()
+                        .then(|| plain_meeting_text(&utterances))
+                        .filter(|t| !t.is_empty());
                     let meeting_id = manager.save_meeting(
                         entry,
                         &file_name,
@@ -890,6 +898,12 @@ impl MeetingManager {
                         utterances,
                         name.as_deref().unwrap_or(""),
                     )?;
+                    if let Some(text) = plain {
+                        let history = manager.app.state::<Arc<HistoryManager>>();
+                        if let Err(e) = history.update_transcription(entry.id, text, None, None) {
+                            warn!("Could not fill history entry {}: {e}", entry.id);
+                        }
+                    }
                     let _ = manager.app.emit(
                         "meeting-saved",
                         MeetingSavedEvent {
@@ -1133,6 +1147,16 @@ impl MeetingManager {
     }
 }
 
+/// A meeting's text without speakers, for a history entry that has none yet.
+fn plain_meeting_text(utterances: &[Utterance]) -> String {
+    utterances
+        .iter()
+        .map(|u| u.text.trim())
+        .filter(|t| !t.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 fn has_column(conn: &Connection, column: &str) -> Result<bool> {
     Ok(conn
         .prepare("SELECT 1 FROM pragma_table_info('meetings') WHERE name = ?1")?
@@ -1245,6 +1269,19 @@ pub fn err_string(e: anyhow::Error) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plain_meeting_text_joins_utterances() {
+        let u = |text: &str| Utterance {
+            speaker: 1,
+            start: 0.0,
+            end: 1.0,
+            text: text.to_string(),
+            provisional: false,
+        };
+        let text = plain_meeting_text(&[u(" Hola "), u(""), u("qué tal")]);
+        assert_eq!(text, "Hola qué tal");
+    }
 
     #[test]
     fn parses_worker_events() {

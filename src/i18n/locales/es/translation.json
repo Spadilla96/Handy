@@ -26,6 +26,24 @@
     "stop": "Detener y transcribir",
     "cancel": "Cancelar grabación"
   },
+  "import": {
+    "button": "Importar archivo de audio",
+    "filterName": "Archivos de audio",
+    "title": "Importar audio",
+    "isMeeting": "¿Es una reunión?",
+    "meetingName": "Nombre de la reunión",
+    "model": "Modelo de texto",
+    "modelDefault": "Whisper Large v3 Turbo (predeterminado)",
+    "enhance": "Mejorar audio (voces lejanas o bajas)",
+    "import": "Importar",
+    "converting": "Convirtiendo…",
+    "cancel": "Cancelar",
+    "errors": {
+      "unsupportedFormat": "Este formato no es compatible. Usa mp3, m4a, mp4, aac, wav, flac u ogg.",
+      "emptyAudio": "El archivo no tiene audio.",
+      "failed": "No se pudo importar el archivo: {{error}}"
+    }
+  },
   "onboarding": {
     "subtitle": "Para comenzar, elige un modelo de transcripción",
     "existingModelsTitle": "Modelos compatibles",

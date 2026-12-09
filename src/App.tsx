@@ -30,6 +30,7 @@ import { WhatsNewGate } from "./components/whats-new";
 import { useSettings } from "./hooks/useSettings";
 import { useSettingsStore } from "./stores/settingsStore";
 import { useMeetingStore } from "./stores/meetingStore";
+import { useImportStore } from "./stores/importStore";
 import { commands } from "@/bindings";
 import { getLanguageDirection, initializeRTL } from "@/lib/utils/rtl";
 
@@ -105,6 +106,12 @@ function App() {
   useEffect(() => {
     if (meetingNavigateNonce > 0) setCurrentSection("meetings");
   }, [meetingNavigateNonce]);
+
+  // An imported audio file opens History with the new entry selected.
+  const importNonce = useImportStore((state) => state.nonce);
+  useEffect(() => {
+    if (importNonce > 0) setCurrentSection("history");
+  }, [importNonce]);
 
   // Initialize RTL direction when language changes
   useEffect(() => {

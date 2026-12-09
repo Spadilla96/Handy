@@ -1,7 +1,10 @@
 import React, { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Mic, Square, X } from "lucide-react";
+import { FileAudio, Mic, Square, X } from "lucide-react";
+import { open } from "@tauri-apps/plugin-dialog";
 import { commands } from "@/bindings";
+import { IMPORT_EXTENSIONS } from "../stores/importStore";
+import { ImportAudioDialog } from "./import/ImportAudioDialog";
 import { useRecordingStore } from "../stores/recordingStore";
 import { MarkMeetingButton } from "./meetings/MarkMeetingButton";
 
@@ -26,6 +29,7 @@ export const TopBar: React.FC<TopBarProps> = ({ title }) => {
   const startedAt = useRecordingStore((s) => s.startedAt);
   const refresh = useRecordingStore((s) => s.refresh);
   const [now, setNow] = useState(() => Date.now());
+  const [importPath, setImportPath] = useState<string | null>(null);
 
   // Poll the backend recording state while the window is visible.
   useEffect(() => {
@@ -52,6 +56,17 @@ export const TopBar: React.FC<TopBarProps> = ({ title }) => {
   const cancel = async () => {
     await commands.cancelOperation();
     refresh();
+  };
+
+  const pickFile = async () => {
+    const picked = await open({
+      multiple: false,
+      directory: false,
+      filters: [
+        { name: t("import.filterName"), extensions: IMPORT_EXTENSIONS },
+      ],
+    });
+    if (typeof picked === "string") setImportPath(picked);
   };
 
   return (
@@ -97,15 +112,30 @@ export const TopBar: React.FC<TopBarProps> = ({ title }) => {
           </button>
         </div>
       ) : (
-        <button
-          type="button"
-          onClick={toggle}
-          className="inline-flex items-center gap-2 h-9 px-4 rounded-lg text-sm font-semibold text-white bg-background-ui hover:bg-background-ui/80 cursor-pointer"
-        >
-          <Mic size={16} />
-          {t("topBar.newRecording")}
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => void pickFile()}
+            aria-label={t("import.button")}
+            title={t("import.button")}
+            className="size-9 rounded-lg flex items-center justify-center border border-mid-gray/25 text-text/80 hover:bg-mid-gray/15 hover:text-text cursor-pointer"
+          >
+            <FileAudio size={16} />
+          </button>
+          <button
+            type="button"
+            onClick={toggle}
+            className="inline-flex items-center gap-2 h-9 px-4 rounded-lg text-sm font-semibold text-white bg-background-ui hover:bg-background-ui/80 cursor-pointer"
+          >
+            <Mic size={16} />
+            {t("topBar.newRecording")}
+          </button>
+        </div>
       )}
+      <ImportAudioDialog
+        path={importPath}
+        onClose={() => setImportPath(null)}
+      />
     </header>
   );
 };

@@ -15,6 +15,7 @@ import { AudioPlayerGroup } from "../../ui/AudioPlayer";
 import { copyToClipboard } from "./clipboard";
 import { HistoryDetail, type RetranscribeOptions } from "./HistoryDetail";
 import { useMeetingStore } from "../../../stores/meetingStore";
+import { useImportStore } from "../../../stores/importStore";
 
 const PAGE_SIZE = 30;
 
@@ -135,6 +136,17 @@ export const HistorySettings: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [hasMore, setHasMore] = useState(true);
   const [selectedId, setSelectedId] = useState<number | null>(null);
+
+  // An imported file: show it (clear filters that could hide it).
+  const importNonce = useImportStore((s) => s.nonce);
+  useEffect(() => {
+    const id = useImportStore.getState().consumeFocus();
+    if (id === null) return;
+    setQuery("");
+    setFilter("all");
+    setSelectedId(id);
+  }, [importNonce]);
+
   const sentinelRef = useRef<HTMLDivElement>(null);
   const entriesRef = useRef<HistoryEntry[]>([]);
   const loadingRef = useRef(false);

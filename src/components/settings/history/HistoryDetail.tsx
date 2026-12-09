@@ -15,6 +15,7 @@ import { toast } from "sonner";
 import { commands, type HistoryEntry, type ModelInfo } from "@/bindings";
 import { formatDateTime } from "@/utils/dateFormat";
 import { useMeetingStore } from "../../../stores/meetingStore";
+import { useImportStore } from "../../../stores/importStore";
 import { AudioPlayer } from "../../ui/AudioPlayer";
 import { MeetingJobProgress } from "../meetings/MeetingJobProgress";
 import { IconButton, MeetingButton } from "./HistoryActions";
@@ -73,6 +74,9 @@ export const HistoryDetail: React.FC<HistoryDetailProps> = ({
   const { t, i18n } = useTranslation();
   const [showCopied, setShowCopied] = useState(false);
   const [retrying, setRetrying] = useState(false);
+  // An imported file being transcribed shows the same progress.
+  const importing = useImportStore((s) => s.transcribingId === entry.id);
+  const busy = retrying || importing;
   const [menuOpen, setMenuOpen] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [showOptions, setShowOptions] = useState(false);
@@ -115,13 +119,13 @@ export const HistoryDetail: React.FC<HistoryDetailProps> = ({
   );
 
   useEffect(() => {
-    if (!retrying) {
+    if (!busy) {
       setProgress(null);
       return;
     }
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
-  }, [retrying]);
+  }, [busy]);
 
   // Installed models, to pick one for a single re-transcription.
   useEffect(() => {
@@ -227,7 +231,7 @@ export const HistoryDetail: React.FC<HistoryDetailProps> = ({
           <div className="relative flex items-center gap-1.5 shrink-0">
             <IconButton
               onClick={handleCopy}
-              disabled={!hasTranscription || retrying}
+              disabled={!hasTranscription || busy}
               title={t("settings.history.copyToClipboard")}
             >
               {showCopied ? (
@@ -238,7 +242,7 @@ export const HistoryDetail: React.FC<HistoryDetailProps> = ({
             </IconButton>
             <IconButton
               onClick={onToggleSaved}
-              disabled={retrying}
+              disabled={busy}
               active={entry.saved}
               title={
                 entry.saved
@@ -252,7 +256,7 @@ export const HistoryDetail: React.FC<HistoryDetailProps> = ({
                 fill={entry.saved ? "currentColor" : "none"}
               />
             </IconButton>
-            <MeetingButton historyId={entry.id} disabled={retrying} />
+            <MeetingButton historyId={entry.id} disabled={busy} />
             <IconButton
               onClick={() => setMenuOpen((v) => !v)}
               title={t("settings.history.more")}
@@ -278,7 +282,7 @@ export const HistoryDetail: React.FC<HistoryDetailProps> = ({
                       closeMenu();
                       void handleRetranscribe();
                     }}
-                    disabled={retrying}
+                    disabled={busy}
                     className="w-full flex items-center gap-2 px-3 py-1.5 text-sm text-start hover:bg-mid-gray/15 cursor-pointer disabled:opacity-40"
                   >
                     <RotateCcw size={14} />
@@ -287,7 +291,7 @@ export const HistoryDetail: React.FC<HistoryDetailProps> = ({
                   <button
                     type="button"
                     onClick={() => setShowOptions((v) => !v)}
-                    disabled={retrying}
+                    disabled={busy}
                     className="w-full flex items-center gap-2 px-3 py-1.5 text-sm text-start hover:bg-mid-gray/15 cursor-pointer disabled:opacity-40"
                   >
                     <SlidersHorizontal size={14} />
@@ -335,7 +339,7 @@ export const HistoryDetail: React.FC<HistoryDetailProps> = ({
                             enhance: optEnhance,
                           });
                         }}
-                        disabled={retrying}
+                        disabled={busy}
                         className="w-full rounded-md bg-logo-primary px-3 py-1.5 text-sm font-medium text-white hover:opacity-90 cursor-pointer disabled:opacity-40"
                       >
                         {t("settings.history.retranscribeRun")}
@@ -384,7 +388,7 @@ export const HistoryDetail: React.FC<HistoryDetailProps> = ({
       </div>
 
       <div className="flex-1 min-h-0 overflow-y-auto border-t border-mid-gray/20 px-5 py-4">
-        {retrying && (
+        {busy && (
           <style>{`
             @keyframes transcribe-pulse {
               0%, 100% { color: color-mix(in srgb, var(--color-text) 40%, transparent); }
@@ -392,7 +396,7 @@ export const HistoryDetail: React.FC<HistoryDetailProps> = ({
             }
           `}</style>
         )}
-        {retrying && progress && progress.total > 0 && (
+        {busy && progress && progress.total > 0 && (
           <div className="mb-4 space-y-1.5">
             <div className="h-1.5 w-full overflow-hidden rounded-full bg-mid-gray/20">
               <div
@@ -435,19 +439,19 @@ export const HistoryDetail: React.FC<HistoryDetailProps> = ({
         ) : (
           <p
             className={`text-sm leading-relaxed ${
-              retrying && !progress?.text
+              busy && !progress?.text
                 ? ""
                 : hasTranscription || progress?.text
                   ? "text-text/90 select-text cursor-text whitespace-pre-wrap break-words"
                   : "text-text/40"
             }`}
             style={
-              retrying && !progress?.text
+              busy && !progress?.text
                 ? { animation: "transcribe-pulse 3s ease-in-out infinite" }
                 : undefined
             }
           >
-            {retrying
+            {busy
               ? progress?.text || t("settings.history.transcribing")
               : hasTranscription
                 ? text

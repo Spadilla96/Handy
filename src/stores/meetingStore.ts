@@ -12,6 +12,12 @@ import {
 } from "@/bindings";
 import i18n from "@/i18n";
 
+/** Choices for a new meeting (e.g. an imported file); empty = defaults. */
+export interface MeetingStartOptions extends MeetingRetranscribeOptions {
+  /** Meeting name shown in the list. */
+  name?: string;
+}
+
 /** Per-run choices for re-transcribing a meeting; empty = defaults. */
 export interface MeetingRetranscribeOptions {
   /** Model id for the text (default: Whisper Large v3 Turbo). */
@@ -65,7 +71,7 @@ interface MeetingStore {
   refreshMeetings: () => Promise<void>;
   refreshModels: () => Promise<void>;
   downloadModels: () => Promise<boolean>;
-  diarize: (historyId: number) => Promise<void>;
+  diarize: (historyId: number, options?: MeetingStartOptions) => Promise<void>;
   retranscribe: (
     meetingId: number,
     options?: MeetingRetranscribeOptions,
@@ -167,10 +173,17 @@ export const useMeetingStore = create<MeetingStore>()((set, get) => ({
     return true;
   },
 
-  diarize: async (historyId) => {
+  diarize: async (historyId, options) => {
     // Shown right away; the backend's progress events take over from here.
     set({ job: pendingJob(historyId, null) });
-    const res = await commands.diarizeHistoryEntry(historyId);
+    const res = options
+      ? await commands.diarizeHistoryEntryWithOptions(
+          historyId,
+          options.name || null,
+          options.model || null,
+          options.enhance ?? null,
+        )
+      : await commands.diarizeHistoryEntry(historyId);
     if (res.status === "error") {
       set({ job: null });
       toast.error(jobErrorMessage(res.error));
