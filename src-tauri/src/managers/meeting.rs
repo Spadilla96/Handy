@@ -688,11 +688,22 @@ impl MeetingManager {
         entry: HistoryEntry,
         name: Option<String>,
     ) -> Result<()> {
-        // Meetings always get the audio enhancement for the best text quality.
+        // Meetings get the audio enhancement by default for the best text quality.
         let options = JobOptions {
             model: None,
             enhance: true,
         };
+        self.start_diarization_with_options(entry, name, options)
+    }
+
+    /// Like [`Self::start_diarization`], with the text model and audio
+    /// enhancement chosen by the user (used when importing an audio file).
+    pub fn start_diarization_with_options(
+        self: &Arc<Self>,
+        entry: HistoryEntry,
+        name: Option<String>,
+        options: JobOptions,
+    ) -> Result<()> {
         self.start_job(JobSource::History { entry, name }, options)
     }
 

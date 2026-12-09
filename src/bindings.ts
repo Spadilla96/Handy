@@ -908,6 +908,18 @@ async diarizeHistoryEntry(id: number) : Promise<Result<null, string>> {
 }
 },
 /**
+ * Like `diarize_history_entry`, with a meeting name, text model and audio
+ * enhancement (default on). Empty `name`/`model` mean none / the default.
+ */
+async diarizeHistoryEntryWithOptions(id: number, name: string | null, model: string | null, enhance: boolean | null) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("diarize_history_entry_with_options", { id, name, model, enhance }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
  * Redo a saved meeting (speakers and text) from its own recording, with an
  * optional text model and audio enhancement. Returns once the worker is
  * running; the outcome arrives as `meeting-updated` or
@@ -1075,6 +1087,21 @@ async deleteHistoryEntry(id: number) : Promise<Result<null, string>> {
 async retryHistoryEntryTranscription(id: number, model: string | null, enhance: boolean | null) : Promise<Result<null, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("retry_history_entry_transcription", { id, model, enhance }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Convert an audio file (mp3, m4a/mp4, aac, wav, flac, ogg) into a
+ * recording and add it to History with no text yet. The caller then
+ * transcribes it (`retry_history_entry_transcription`) or processes it as a
+ * meeting. Errors `unsupported-format` and `empty-audio` are matched by the
+ * frontend.
+ */
+async importAudioFile(path: string) : Promise<Result<HistoryEntry, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("import_audio_file", { path }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };

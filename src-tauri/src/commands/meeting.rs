@@ -141,6 +141,35 @@ pub async fn diarize_history_entry(app: AppHandle, id: i64) -> Result<(), String
         .map_err(err_string)
 }
 
+/// Like `diarize_history_entry`, with a meeting name, text model and audio
+/// enhancement (default on). Empty `name`/`model` mean none / the default.
+#[tauri::command]
+#[specta::specta]
+pub async fn diarize_history_entry_with_options(
+    app: AppHandle,
+    id: i64,
+    name: Option<String>,
+    model: Option<String>,
+    enhance: Option<bool>,
+) -> Result<(), String> {
+    let history = app.state::<Arc<HistoryManager>>().inner().clone();
+    let entry = history
+        .get_entry_by_id(id)
+        .await
+        .map_err(err_string)?
+        .ok_or_else(|| format!("History entry {id} not found"))?;
+    let name = name.map(|n| n.trim().to_string()).filter(|n| !n.is_empty());
+    let options = JobOptions {
+        model: model.filter(|m| !m.is_empty()),
+        enhance: enhance.unwrap_or(true),
+    };
+    let m = manager(&app);
+    tokio::task::spawn_blocking(move || m.start_diarization_with_options(entry, name, options))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(err_string)
+}
+
 /// Redo a saved meeting (speakers and text) from its own recording, with an
 /// optional text model and audio enhancement. Returns once the worker is
 /// running; the outcome arrives as `meeting-updated` or
