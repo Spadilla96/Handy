@@ -1,11 +1,12 @@
 //! Decode an audio file of any supported format (mp3, m4a/mp4, aac, wav,
-//! flac, ogg/vorbis) into the 16 kHz mono samples the rest of Handy uses.
+//! flac, ogg/vorbis) into the 16 kHz mono WAV the rest of Handy uses.
 
 use super::FrameResampler;
 use anyhow::{anyhow, Result};
+use hound::{SampleFormat, WavSpec, WavWriter};
 use std::fs::File;
-use std::io::ErrorKind;
-use std::path::Path;
+use std::io::{BufWriter, ErrorKind};
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 use symphonia::core::audio::SampleBuffer;
 use symphonia::core::codecs::{DecoderOptions, CODEC_TYPE_NULL};
@@ -22,17 +23,30 @@ pub const UNSUPPORTED_FORMAT: &str = "unsupported-format";
 pub const EMPTY_AUDIO: &str = "empty-audio";
 
 const TARGET_HZ: usize = 16_000;
+/// Samples kept back from the WAV until the end, so the resampler's zero
+/// padding (well under this) can be dropped instead of written.
+const HOLD_BACK: usize = 16_384;
 
-/// Decode `path`, mix it down to mono and resample it to 16 kHz.
+/// Decode `src`, mix it down to mono, resample it to 16 kHz and write it to
+/// `dst` as a 16-bit WAV. Returns the number of samples written.
 ///
 /// Fails with [`UNSUPPORTED_FORMAT`] when the file can't be read as audio and
-/// with [`EMPTY_AUDIO`] when it holds no samples. Decoding streams through
-/// the resampler, so a long recording never sits in memory at its source rate.
-pub fn decode_to_16k_mono(path: &Path) -> Result<Vec<f32>> {
-    let file = File::open(path)?;
+/// with [`EMPTY_AUDIO`] when it holds no samples; on any failure `dst` is
+/// removed. Audio streams straight to disk, so memory stays flat even for
+/// recordings of several hours.
+pub fn decode_to_16k_wav(src: &Path, dst: &Path) -> Result<usize> {
+    let result = decode_into(src, dst);
+    if result.is_err() {
+        let _ = std::fs::remove_file(dst);
+    }
+    result
+}
+
+fn decode_into(src: &Path, dst: &Path) -> Result<usize> {
+    let file = File::open(src)?;
     let mss = MediaSourceStream::new(Box::new(file), Default::default());
     let mut hint = Hint::new();
-    if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+    if let Some(ext) = src.extension().and_then(|e| e.to_str()) {
         hint.with_extension(ext);
     }
 
@@ -51,7 +65,7 @@ pub fn decode_to_16k_mono(path: &Path) -> Result<Vec<f32>> {
         .make(&track.codec_params, &DecoderOptions::default())
         .map_err(|_| anyhow!(UNSUPPORTED_FORMAT))?;
 
-    let mut out: Vec<f32> = Vec::new();
+    let mut sink = WavSink::new(dst);
     let mut resampler: Option<FrameResampler> = None;
     let mut source_hz = 0usize;
     let mut source_len = 0usize;
@@ -92,27 +106,97 @@ pub fn decode_to_16k_mono(path: &Path) -> Result<Vec<f32>> {
             FrameResampler::new(source_hz, TARGET_HZ, Duration::from_millis(30))
         });
         source_len += mono.len();
-        r.push(&mono, |frame| out.extend_from_slice(frame));
+        r.push(&mono, |frame| sink.push(frame));
     }
 
     let Some(mut r) = resampler else {
         return Err(anyhow!(EMPTY_AUDIO));
     };
-    r.finish(|frame| out.extend_from_slice(frame));
+    r.finish(|frame| sink.push(frame));
 
     // The resampler pads its last frame with zeros; keep only real audio.
     let expected = ((source_len as f64) * TARGET_HZ as f64 / source_hz as f64).round() as usize;
-    out.truncate(expected);
-    if out.is_empty() {
-        return Err(anyhow!(EMPTY_AUDIO));
+    sink.finish(expected)
+}
+
+/// Writes 16 kHz mono samples to a WAV, holding the last [`HOLD_BACK`] back
+/// until the real length is known. The file is created on the first write.
+struct WavSink {
+    path: PathBuf,
+    writer: Option<WavWriter<BufWriter<File>>>,
+    tail: Vec<f32>,
+    written: usize,
+    error: Option<anyhow::Error>,
+}
+
+impl WavSink {
+    fn new(path: &Path) -> Self {
+        Self {
+            path: path.to_path_buf(),
+            writer: None,
+            tail: Vec::new(),
+            written: 0,
+            error: None,
+        }
     }
-    Ok(out)
+
+    fn push(&mut self, frame: &[f32]) {
+        if self.error.is_some() {
+            return;
+        }
+        self.tail.extend_from_slice(frame);
+        if self.tail.len() > 2 * HOLD_BACK {
+            let n = self.tail.len() - HOLD_BACK;
+            if let Err(e) = self.write(n) {
+                self.error = Some(e);
+            }
+        }
+    }
+
+    /// Write the first `n` held samples.
+    fn write(&mut self, n: usize) -> Result<()> {
+        if self.writer.is_none() {
+            let spec = WavSpec {
+                channels: 1,
+                sample_rate: TARGET_HZ as u32,
+                bits_per_sample: 16,
+                sample_format: SampleFormat::Int,
+            };
+            self.writer = Some(WavWriter::create(&self.path, spec)?);
+        }
+        if let Some(writer) = self.writer.as_mut() {
+            for &s in &self.tail[..n] {
+                writer.write_sample((s * i16::MAX as f32) as i16)?;
+            }
+        }
+        self.tail.drain(..n);
+        self.written += n;
+        Ok(())
+    }
+
+    /// Write what is left of the first `total` samples and close the file.
+    fn finish(mut self, total: usize) -> Result<usize> {
+        if let Some(e) = self.error.take() {
+            return Err(e);
+        }
+        let n = total.saturating_sub(self.written).min(self.tail.len());
+        if n > 0 {
+            self.write(n)?;
+        }
+        match self.writer.take() {
+            Some(writer) => {
+                writer.finalize()?;
+                Ok(self.written)
+            }
+            None => Err(anyhow!(EMPTY_AUDIO)),
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hound::{SampleFormat, WavSpec, WavWriter};
+    use crate::audio_toolkit::read_wav_samples;
 
     fn write_sine_wav(path: &Path, rate: u32, channels: u16, secs: f64) {
         let spec = WavSpec {
@@ -139,12 +223,15 @@ mod tests {
     #[test]
     fn stereo_44k_wav_becomes_16k_mono() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("stereo.wav");
-        write_sine_wav(&path, 44_100, 2, 2.0);
+        let src = dir.path().join("stereo.wav");
+        let dst = dir.path().join("out.wav");
+        write_sine_wav(&src, 44_100, 2, 2.0);
 
-        let out = decode_to_16k_mono(&path).unwrap();
+        let n = decode_to_16k_wav(&src, &dst).unwrap();
 
-        assert!(within_1pct(out.len(), 32_000), "len = {}", out.len());
+        assert!(within_1pct(n, 32_000), "n = {n}");
+        let out = read_wav_samples(&dst).unwrap();
+        assert_eq!(out.len(), n);
         let peak = out.iter().fold(0.0f32, |m, s| m.max(s.abs()));
         assert!(peak > 0.3, "peak = {peak}");
     }
@@ -152,33 +239,53 @@ mod tests {
     #[test]
     fn mono_16k_wav_passthrough_length() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("mono.wav");
-        write_sine_wav(&path, 16_000, 1, 1.0);
+        let src = dir.path().join("mono.wav");
+        let dst = dir.path().join("out.wav");
+        write_sine_wav(&src, 16_000, 1, 1.0);
 
-        let out = decode_to_16k_mono(&path).unwrap();
+        let n = decode_to_16k_wav(&src, &dst).unwrap();
 
-        assert!(within_1pct(out.len(), 16_000), "len = {}", out.len());
+        assert_eq!(n, 16_000);
+        assert_eq!(read_wav_samples(&dst).unwrap().len(), 16_000);
+    }
+
+    #[test]
+    fn long_file_streams_to_exact_length() {
+        // Longer than the hold-back, so samples are written before the end.
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("long.wav");
+        let dst = dir.path().join("out.wav");
+        write_sine_wav(&src, 48_000, 2, 10.0);
+
+        let n = decode_to_16k_wav(&src, &dst).unwrap();
+
+        assert_eq!(n, 160_000);
+        assert_eq!(read_wav_samples(&dst).unwrap().len(), 160_000);
     }
 
     #[test]
     fn garbage_is_unsupported() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("x.webm");
-        std::fs::write(&path, [0u8; 512]).unwrap();
+        let src = dir.path().join("x.webm");
+        let dst = dir.path().join("out.wav");
+        std::fs::write(&src, [0u8; 512]).unwrap();
 
-        let err = decode_to_16k_mono(&path).unwrap_err();
+        let err = decode_to_16k_wav(&src, &dst).unwrap_err();
 
         assert_eq!(err.to_string(), UNSUPPORTED_FORMAT);
+        assert!(!dst.exists());
     }
 
     #[test]
     fn empty_wav_is_empty_audio() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("empty.wav");
-        write_sine_wav(&path, 16_000, 1, 0.0);
+        let src = dir.path().join("empty.wav");
+        let dst = dir.path().join("out.wav");
+        write_sine_wav(&src, 16_000, 1, 0.0);
 
-        let err = decode_to_16k_mono(&path).unwrap_err();
+        let err = decode_to_16k_wav(&src, &dst).unwrap_err();
 
         assert_eq!(err.to_string(), EMPTY_AUDIO);
+        assert!(!dst.exists());
     }
 }

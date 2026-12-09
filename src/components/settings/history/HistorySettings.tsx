@@ -16,6 +16,7 @@ import { copyToClipboard } from "./clipboard";
 import { HistoryDetail, type RetranscribeOptions } from "./HistoryDetail";
 import { useMeetingStore } from "../../../stores/meetingStore";
 import { useImportStore } from "../../../stores/importStore";
+import { importedTitle } from "@/lib/utils/historyTitle";
 
 const PAGE_SIZE = 30;
 
@@ -88,6 +89,7 @@ const HistoryRow: React.FC<HistoryRowProps> = ({
     minute: "2-digit",
   }).format(new Date(Number(entry.timestamp) * 1000));
   const text = entry.transcription_text.trim();
+  const fileTitle = importedTitle(entry.title);
 
   return (
     <button
@@ -102,6 +104,11 @@ const HistoryRow: React.FC<HistoryRowProps> = ({
     >
       <div className="flex items-center gap-2 text-xs text-mid-gray">
         <span className="font-semibold tabular-nums">{time}</span>
+        {fileTitle && (
+          <span className="min-w-0 truncate font-medium text-text/80">
+            {fileTitle}
+          </span>
+        )}
         <span className="flex-1" />
         {isMeeting && (
           <Users size={12} className="text-logo-primary" aria-hidden="true" />

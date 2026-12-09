@@ -16,6 +16,7 @@ import { commands, type HistoryEntry, type ModelInfo } from "@/bindings";
 import { formatDateTime } from "@/utils/dateFormat";
 import { useMeetingStore } from "../../../stores/meetingStore";
 import { useImportStore } from "../../../stores/importStore";
+import { importedTitle } from "@/lib/utils/historyTitle";
 import { AudioPlayer } from "../../ui/AudioPlayer";
 import { MeetingJobProgress } from "../meetings/MeetingJobProgress";
 import { IconButton, MeetingButton } from "./HistoryActions";
@@ -198,6 +199,7 @@ export const HistoryDetail: React.FC<HistoryDetailProps> = ({
     hour: "2-digit",
     minute: "2-digit",
   }).format(date);
+  const fileTitle = importedTitle(entry.title);
 
   return (
     <div className="flex-1 min-w-0 min-h-0 flex flex-col rounded-xl border border-mid-gray/20 overflow-hidden">
@@ -205,12 +207,21 @@ export const HistoryDetail: React.FC<HistoryDetailProps> = ({
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0">
             <h2
-              className="text-xl font-semibold capitalize truncate"
-              title={formatDateTime(String(entry.timestamp), i18n.language)}
+              className={`text-xl font-semibold truncate ${fileTitle ? "" : "capitalize"}`}
+              title={
+                fileTitle ??
+                formatDateTime(String(entry.timestamp), i18n.language)
+              }
             >
-              {longDate}
+              {fileTitle ?? longDate}
             </h2>
             <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-mid-gray">
+              {fileTitle && (
+                <>
+                  <span className="capitalize">{longDate}</span>
+                  <span aria-hidden="true">·</span>
+                </>
+              )}
               <span className="tabular-nums">{time}</span>
               {hasTranscription && (
                 <>

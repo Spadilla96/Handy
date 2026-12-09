@@ -47,21 +47,20 @@ const importErrorMessage = (error: string) =>
       ? i18n.t("import.errors.emptyAudio")
       : i18n.t("import.errors.failed", { error });
 
-/** Same check as the History meeting button: models first, then the job. */
-const startMeeting = async (historyId: number, options: ImportOptions) => {
+/** Before importing a meeting: no other meeting running, models present
+ *  (same checks as the History meeting button). False = don't import. */
+const meetingReady = async (): Promise<boolean> => {
   const meetings = useMeetingStore.getState();
-  await meetings.refreshModels();
-  if (!useMeetingStore.getState().models?.ready) {
-    if (!window.confirm(i18n.t("settings.history.meetingDownloadConfirm"))) {
-      return;
-    }
-    if (!(await meetings.downloadModels())) return;
+  if (meetings.job !== null) {
+    toast.error(i18n.t("settings.history.meetingBusy"));
+    return false;
   }
-  await meetings.diarize(historyId, {
-    name: options.name.trim() || undefined,
-    model: options.model || undefined,
-    enhance: options.enhance,
-  });
+  await meetings.refreshModels();
+  if (useMeetingStore.getState().models?.ready) return true;
+  if (!window.confirm(i18n.t("settings.history.meetingDownloadConfirm"))) {
+    return false;
+  }
+  return meetings.downloadModels();
 };
 
 export const useImportStore = create<ImportStore>()((set, get) => ({
@@ -76,6 +75,7 @@ export const useImportStore = create<ImportStore>()((set, get) => ({
   },
 
   importFile: async (path, options) => {
+    if (options.meeting && !(await meetingReady())) return false;
     const res = await commands.importAudioFile(path);
     if (res.status === "error") {
       toast.error(importErrorMessage(res.error));
@@ -85,7 +85,11 @@ export const useImportStore = create<ImportStore>()((set, get) => ({
     set((state) => ({ focusId: id, nonce: state.nonce + 1 }));
 
     if (options.meeting) {
-      void startMeeting(id, options);
+      void useMeetingStore.getState().diarize(id, {
+        name: options.name.trim() || undefined,
+        model: options.model || undefined,
+        enhance: options.enhance,
+      });
       return true;
     }
 

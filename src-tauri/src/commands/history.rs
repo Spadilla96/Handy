@@ -216,6 +216,20 @@ pub(crate) fn import_title(path: &std::path::Path) -> String {
         .unwrap_or_else(|| "Audio".to_string())
 }
 
+/// A recordings-folder name for an imported file that no file uses yet.
+/// Its own prefix keeps it apart from live recordings (`handy-{ts}.wav`),
+/// which may finish in the same second.
+pub(crate) fn import_wav_name(dir: &std::path::Path, timestamp: i64) -> String {
+    let base = format!("handy-import-{timestamp}");
+    let mut name = format!("{base}.wav");
+    let mut n = 1;
+    while dir.join(&name).exists() {
+        name = format!("{base}-{n}.wav");
+        n += 1;
+    }
+    name
+}
+
 /// Convert an audio file (mp3, m4a/mp4, aac, wav, flac, ogg) into a
 /// recording and add it to History with no text yet. The caller then
 /// transcribes it (`retry_history_entry_transcription`) or processes it as a
@@ -230,18 +244,16 @@ pub async fn import_audio_file(
     let hm = Arc::clone(&history_manager);
     tauri::async_runtime::spawn_blocking(move || -> anyhow::Result<HistoryEntry> {
         let source = std::path::PathBuf::from(&path);
-        let samples = crate::audio_toolkit::decode_to_16k_mono(&source)?;
-
-        let file_name = format!("handy-{}.wav", chrono::Utc::now().timestamp());
+        let file_name = import_wav_name(hm.recordings_dir(), chrono::Utc::now().timestamp());
         let wav_path = hm.recordings_dir().join(&file_name);
-        let written = crate::audio_toolkit::save_wav_file(&wav_path, &samples)
-            .and_then(|_| crate::audio_toolkit::verify_wav_file(&wav_path, samples.len()));
-        if let Err(e) = written {
-            let _ = std::fs::remove_file(&wav_path);
-            return Err(e);
-        }
+        let samples = crate::audio_toolkit::decode_to_16k_wav(&source, &wav_path)?;
 
-        hm.save_imported_entry(file_name, import_title(&source))
+        let saved = crate::audio_toolkit::verify_wav_file(&wav_path, samples)
+            .and_then(|_| hm.save_imported_entry(file_name, import_title(&source)));
+        if saved.is_err() {
+            let _ = std::fs::remove_file(&wav_path);
+        }
+        saved
     })
     .await
     .map_err(|e| format!("Import task panicked: {}", e))?
@@ -337,6 +349,15 @@ pub async fn update_recording_retention_period(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn import_wav_name_never_reuses_a_file() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(import_wav_name(dir.path(), 5), "handy-import-5.wav");
+        std::fs::write(dir.path().join("handy-import-5.wav"), b"x").unwrap();
+        std::fs::write(dir.path().join("handy-import-5-1.wav"), b"x").unwrap();
+        assert_eq!(import_wav_name(dir.path(), 5), "handy-import-5-2.wav");
+    }
 
     #[test]
     fn import_title_uses_file_stem() {

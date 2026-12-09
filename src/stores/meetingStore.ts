@@ -174,6 +174,11 @@ export const useMeetingStore = create<MeetingStore>()((set, get) => ({
   },
 
   diarize: async (historyId, options) => {
+    // Only one meeting job at a time: never hide the running one's progress.
+    if (get().job !== null) {
+      toast.error(i18n.t("settings.history.meetingBusy"));
+      return;
+    }
     // Shown right away; the backend's progress events take over from here.
     set({ job: pendingJob(historyId, null) });
     const res = options
