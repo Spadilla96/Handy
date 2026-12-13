@@ -40,7 +40,7 @@ struct ModelSpec {
 }
 
 /// Speaker segments come from Nemotron-3-Diarization in the worker; the text
-/// comes from Whisper Large v3 Turbo run by Handy itself (see
+/// comes from Cohere Transcribe 2 run by Handy itself (see
 /// [`MEETING_ASR_MODELS`]), which is more accurate than the worker's own ASR.
 const DIAR_MODEL: ModelSpec = ModelSpec {
     file: "Nemotron-3-Diarization.q8_0.gguf",
@@ -48,10 +48,13 @@ const DIAR_MODEL: ModelSpec = ModelSpec {
     size: 107_012_128,
 };
 
-/// Handy model ids for meeting transcription, in order of preference: the
-/// catalog's Whisper Large v3 Turbo GGUF, then the legacy built-in "turbo".
-/// The first one is downloaded when none is present.
-const MEETING_ASR_MODELS: [&str; 2] = [
+/// Handy model ids for meeting transcription, in order of preference:
+/// Cohere Transcribe 2 (2B, word timestamps, so speaker turns split on real
+/// word times), then Whisper Large v3 Turbo GGUF and the legacy built-in
+/// "turbo" as fallbacks. The first one is required for "ready" and is
+/// downloaded by `download_models`.
+const MEETING_ASR_MODELS: [&str; 3] = [
+    "handy-computer/cohere-transcribe-2.0-gguf/cohere-transcribe-2.0-Q8_0.gguf",
     "handy-computer/whisper-large-v3-turbo-gguf/whisper-large-v3-turbo-Q8_0.gguf",
     "turbo",
 ];
@@ -577,8 +580,17 @@ impl MeetingManager {
         })
     }
 
+    fn preferred_asr_downloaded(&self) -> bool {
+        self.app
+            .state::<Arc<ModelManager>>()
+            .get_model_info(MEETING_ASR_MODELS[0])
+            .is_some_and(|m| m.is_downloaded)
+    }
+
+    /// Ready once the diarizer and the preferred text model are on disk, so an
+    /// existing Whisper download doesn't keep meetings off Cohere forever.
     fn models_ready(&self) -> bool {
-        self.model_ready(&DIAR_MODEL) && self.meeting_asr_model().is_some()
+        self.model_ready(&DIAR_MODEL) && self.preferred_asr_downloaded()
     }
 
     pub fn models_status(&self) -> MeetingModelsStatus {
@@ -607,7 +619,7 @@ impl MeetingManager {
     }
 
     async fn download_missing(&self) -> Result<()> {
-        if self.meeting_asr_model().is_none() {
+        if !self.preferred_asr_downloaded() {
             // Handy's own model download (its progress shows in Models).
             let id = MEETING_ASR_MODELS[0];
             info!("Downloading meeting transcription model {id}");

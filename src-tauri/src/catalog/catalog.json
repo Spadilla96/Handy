@@ -6,6 +6,132 @@
   ],
   "models": [
     {
+      "id": "handy-computer/cohere-transcribe-2.0-nano-gguf",
+      "revision": "e964315c3683c5c767418452ccce0819f455ac11",
+      "slug": "cohere-transcribe-2.0-nano",
+      "name": "Cohere Transcribe 2 Nano",
+      "architecture": "cohere_v2",
+      "family": "cohere",
+      "parameters": "456M",
+      "description": "Fast, accurate dictation in 14 languages on any hardware",
+      "base_model": "CohereLabs/cohere-transcribe-2.0-nano",
+      "license": "apache-2.0",
+      "language_count": 14,
+      "languages": ["en", "fr", "de", "it", "es", "pt", "el", "nl", "pl", "zh", "ja", "ko", "vi", "ar"],
+      "capabilities": {
+        "streaming": false,
+        "translate": false,
+        "lang_detect": true,
+        "timestamps": "word"
+      },
+      "speed_score": 85,
+      "accuracy_score": 92,
+      "files": [
+        {
+          "filename": "cohere-transcribe-2.0-nano-Q4_K_M.gguf",
+          "quant": "Q4_K_M",
+          "size_bytes": 334728224,
+          "sha256": "96685bb54510d43e6cd7c729d02931a232466721cc4de3cec5d5d4f3438bcf81"
+        },
+        {
+          "filename": "cohere-transcribe-2.0-nano-Q5_K_M.gguf",
+          "quant": "Q5_K_M",
+          "size_bytes": 385788960,
+          "sha256": "b4777c482d026ef4f9b9df26692e41abf0a214cf4324ebbee86756e97c16286f"
+        },
+        {
+          "filename": "cohere-transcribe-2.0-nano-Q6_K.gguf",
+          "quant": "Q6_K",
+          "size_bytes": 420820000,
+          "sha256": "367ab6e7dabc0e9c439281fa65565fc47a81080bb8c7cbaafd754d6e8fd2ffaf"
+        },
+        {
+          "filename": "cohere-transcribe-2.0-nano-Q8_0.gguf",
+          "quant": "Q8_0",
+          "size_bytes": 527797280,
+          "sha256": "2afb16bce03e75f2c25aefc3dbc0eaba8734a98a6ddb3bba50147d6b6fcbcd89"
+        },
+        {
+          "filename": "cohere-transcribe-2.0-nano-F16.gguf",
+          "quant": "F16",
+          "size_bytes": 941902880,
+          "sha256": "05349ae07c7278173f733ee443a6f8e094e13ed2172c63ff4ec7e652696011aa"
+        },
+        {
+          "filename": "cohere-transcribe-2.0-nano-BF16.gguf",
+          "quant": "BF16",
+          "size_bytes": 941902880,
+          "sha256": "990033e5cfc4c819748a7e639e7febd901fa07e29708828a89d638411eb814c8"
+        }
+      ],
+      "default_quant": "Q8_0",
+      "recommended": true,
+      "recommended_rank": 1
+    },
+    {
+      "id": "handy-computer/cohere-transcribe-2.0-gguf",
+      "revision": "c5ee570b152bafdede71a08da15a10526d889209",
+      "slug": "cohere-transcribe-2.0",
+      "name": "Cohere Transcribe 2",
+      "architecture": "cohere_v2",
+      "family": "cohere",
+      "parameters": "2.1B",
+      "description": "Most accurate multilingual model in 14 languages. Best with a GPU",
+      "base_model": "CohereLabs/cohere-transcribe-2.0",
+      "license": "apache-2.0",
+      "language_count": 14,
+      "languages": ["en", "fr", "de", "it", "es", "pt", "el", "nl", "pl", "zh", "ja", "ko", "vi", "ar"],
+      "capabilities": {
+        "streaming": false,
+        "translate": false,
+        "lang_detect": true,
+        "timestamps": "word"
+      },
+      "speed_score": 58,
+      "accuracy_score": 95,
+      "files": [
+        {
+          "filename": "cohere-transcribe-2.0-Q4_K_M.gguf",
+          "quant": "Q4_K_M",
+          "size_bytes": 1404711296,
+          "sha256": "27ce7f9d9a69bf00353e8d69a17a4a79f070fad993a3e836ab76514589da8890"
+        },
+        {
+          "filename": "cohere-transcribe-2.0-Q5_K_M.gguf",
+          "quant": "Q5_K_M",
+          "size_bytes": 1660023168,
+          "sha256": "dc4636fdfaee6f073eedc9f596277571b0d8ae978d5cb350aea1b68f9b1d6c72"
+        },
+        {
+          "filename": "cohere-transcribe-2.0-Q6_K.gguf",
+          "quant": "Q6_K",
+          "size_bytes": 1838045568,
+          "sha256": "917dce43b6fa76512bb33d1beb80b67e626e578b0fb7791639bf3de2ffb08f09"
+        },
+        {
+          "filename": "cohere-transcribe-2.0-Q8_0.gguf",
+          "quant": "Q8_0",
+          "size_bytes": 2352361856,
+          "sha256": "5541edf296d1c2eac72aa299d653ad750dc1161c8986e1a3df560c3f1507d9ca"
+        },
+        {
+          "filename": "cohere-transcribe-2.0-F16.gguf",
+          "quant": "F16",
+          "size_bytes": 4343263616,
+          "sha256": "f5a2c13d6c99ec4f86a9107c997b776bb025c934f4b517985b409b26e8bee3f2"
+        },
+        {
+          "filename": "cohere-transcribe-2.0-BF16.gguf",
+          "quant": "BF16",
+          "size_bytes": 4343263616,
+          "sha256": "d8d3d340370814d4b1d0cf768cb3a7ea9aa47902b978f9108d413a1714e5cd96"
+        }
+      ],
+      "default_quant": "Q8_0",
+      "recommended": true,
+      "recommended_rank": 2
+    },
+    {
       "id": "handy-computer/parakeet-unified-en-0.6b-gguf",
       "revision": "7e948f21b7bdbac698d3318db9d350f1096f3b6c",
       "slug": "parakeet-unified-en-0.6b",
@@ -36,7 +162,7 @@
       ],
       "default_quant": "Q8_0",
       "recommended": true,
-      "recommended_rank": 1
+      "recommended_rank": 3
     },
     {
       "id": "handy-computer/nemotron-3.5-asr-streaming-0.6b-gguf",
@@ -69,7 +195,7 @@
       ],
       "default_quant": "Q8_0",
       "recommended": true,
-      "recommended_rank": 2
+      "recommended_rank": 4
     },
     {
       "id": "handy-computer/canary-180m-flash-gguf",
@@ -102,7 +228,7 @@
       ],
       "default_quant": "Q8_0",
       "recommended": true,
-      "recommended_rank": 3
+      "recommended_rank": 5
     },
     {
       "id": "handy-computer/cohere-transcribe-03-2026-gguf",
@@ -135,7 +261,7 @@
       ],
       "default_quant": "Q5_K_M",
       "recommended": true,
-      "recommended_rank": 4
+      "recommended_rank": 6
     },
     {
       "id": "handy-computer/whisper-medium-gguf",
@@ -168,7 +294,7 @@
       ],
       "default_quant": "Q8_0",
       "recommended": true,
-      "recommended_rank": 5
+      "recommended_rank": 7
     },
     {
       "id": "handy-computer/Voxtral-Mini-4B-Realtime-2602-gguf",
@@ -201,7 +327,7 @@
       ],
       "default_quant": "Q5_K_M",
       "recommended": false,
-      "recommended_rank": 6
+      "recommended_rank": 8
     },
     {
       "id": "handy-computer/parakeet-tdt-0.6b-v3-gguf",
@@ -234,7 +360,7 @@
       ],
       "default_quant": "Q8_0",
       "recommended": false,
-      "recommended_rank": 7
+      "recommended_rank": 9
     },
     {
       "id": "handy-computer/parakeet-tdt-0.6b-v2-gguf",
@@ -267,7 +393,7 @@
       ],
       "default_quant": "Q8_0",
       "recommended": false,
-      "recommended_rank": 8
+      "recommended_rank": 10
     },
     {
       "id": "handy-computer/Qwen3-ASR-0.6B-gguf",
@@ -300,7 +426,7 @@
       ],
       "default_quant": "Q8_0",
       "recommended": false,
-      "recommended_rank": 9
+      "recommended_rank": 11
     },
     {
       "id": "handy-computer/Fun-ASR-MLT-Nano-2512-gguf",
@@ -333,7 +459,7 @@
       ],
       "default_quant": "Q8_0",
       "recommended": false,
-      "recommended_rank": 10
+      "recommended_rank": 12
     },
     {
       "id": "handy-computer/canary-1b-flash-gguf",

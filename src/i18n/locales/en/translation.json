@@ -528,7 +528,7 @@
       "meetingProcessing": "Processing as a meeting… {{percent}}%. Click to cancel.",
       "meetingBusy": "Another recording is being processed as a meeting",
       "meetingStageDiarizing": "Identifying speakers…",
-      "meetingDownloadConfirm": "Processing meetings needs Whisper Large v3 Turbo (about 870 MB, unless you already have it) and Nemotron 3 Diarization (about 107 MB). Download them now?",
+      "meetingDownloadConfirm": "Processing meetings needs Cohere Transcribe 2 (about 2.4 GB, unless you already have it) and Nemotron 3 Diarization (about 107 MB). Download them now?",
       "search": "Search transcriptions…",
       "filter": "Filter",
       "filterAll": "All",
@@ -801,7 +801,7 @@
     "unknownSpeaker": "Speaker ?",
     "models": {
       "title": "Meeting models required",
-      "description": "Meetings use Whisper Large v3 Turbo (transcription) and NVIDIA Nemotron 3 Diarization (speakers). Downloaded once.",
+      "description": "Meetings use Cohere Transcribe 2 (transcription) and NVIDIA Nemotron 3 Diarization (speakers). Downloaded once.",
       "download": "Download models",
       "downloading": "Downloading… {{percent}}%"
     },
