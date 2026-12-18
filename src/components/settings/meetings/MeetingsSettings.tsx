@@ -472,6 +472,12 @@ export const MeetingsSettings: React.FC = () => {
     if (id !== null) openMeeting(id);
   }, [openRequest, consumeOpenRequest, openMeeting]);
 
+  // A different meeting starts with its own player: drop the old playhead.
+  const selectedId = selected?.id;
+  useEffect(() => {
+    setPlayhead(null);
+  }, [selectedId]);
+
   // Follow the playhead inside the transcript block, unless the user is
   // scrolling it themselves.
   const activeIndex =
@@ -898,7 +904,11 @@ export const MeetingsSettings: React.FC = () => {
 
             {selected.audio_available && (
               <AudioPlayerGroup>
+                {/* Keyed by meeting: the player caches the loaded audio, so
+                    switching meetings must remount it or it keeps playing
+                    the previous meeting's recording. */}
                 <AudioPlayer
+                  key={selected.id}
                   ref={playerRef}
                   onLoadRequest={loadAudio}
                   onTimeUpdate={setPlayhead}

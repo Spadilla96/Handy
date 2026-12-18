@@ -101,6 +101,19 @@ export const AudioPlayer = forwardRef<AudioPlayerHandle, AudioPlayerProps>(
 
     const audioRef = useRef<HTMLAudioElement>(null);
     const src = loadedSrc;
+
+    // A new `src` prop replaces whatever was loaded, so a reused player never
+    // keeps playing the previous recording.
+    const prevInitialSrc = useRef(initialSrc);
+    useEffect(() => {
+      if (prevInitialSrc.current === initialSrc) return;
+      prevInitialSrc.current = initialSrc;
+      audioRef.current?.pause();
+      pendingSeekRef.current = null;
+      setLoadedSrc(initialSrc ?? null);
+      setCurrentTime(0);
+      setDuration(0);
+    }, [initialSrc]);
     const animationRef = useRef<number>();
     const dragTimeRef = useRef<number>(0);
 
