@@ -7,3 +7,4 @@ pub mod model;
 pub mod model_capabilities;
 pub mod teams;
 pub mod transcription;
+pub mod voices;

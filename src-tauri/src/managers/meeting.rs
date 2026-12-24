@@ -30,6 +30,7 @@ use crate::managers::meeting_transcript::{
 };
 use crate::managers::model::ModelManager;
 use crate::managers::transcription::TranscriptionManager;
+use crate::managers::voices::{self, KnownVoice, Recognition, VoiceModel, VoicePrint};
 
 // ---- Models -----------------------------------------------------------------
 
@@ -47,6 +48,17 @@ const DIAR_MODEL: ModelSpec = ModelSpec {
     url: "https://huggingface.co/nvidia/Nemotron-3-Diarization/resolve/main/Nemotron-3-Diarization.q8_0.gguf",
     size: 107_012_128,
 };
+
+/// Recognises known voices (see [`crate::managers::voices`]). Optional: without
+/// it meetings are processed the same, only without names.
+const VOICE_MODEL: ModelSpec = ModelSpec {
+    file: "wespeaker_en_voxceleb_resnet34_LM.onnx",
+    url: "https://huggingface.co/csukuangfj/speaker-embedding-models/resolve/main/wespeaker_en_voxceleb_resnet34_LM.onnx",
+    size: 26_530_589,
+};
+const VOICE_MODEL_SHA256: &str = "ce2c5db3fb2c438f1d58de35577c951bc27ea0d41ef74968de4a480a1a59e39b";
+/// After startup, before learning voices from past meetings.
+const VOICE_LEARNING_DELAY: Duration = Duration::from_secs(45);
 
 /// Handy model ids for meeting transcription, in order of preference:
 /// Cohere Transcribe 2 (2B, word timestamps, so speaker turns split on real
@@ -123,6 +135,25 @@ pub struct Meeting {
     pub audio_available: bool,
     pub audio_expires_at: Option<i64>,
     pub claude_excluded: bool,
+    /// Speakers whose name comes, or could come, from their voice.
+    pub voices: Vec<SpeakerVoice>,
+}
+
+/// What voice recognition says about a speaker the user hasn't confirmed.
+#[derive(Clone, Debug, Serialize, Type, PartialEq)]
+pub struct SpeakerVoice {
+    pub speaker: i32,
+    pub name: String,
+    /// The name was filled in; otherwise it is only a suggestion.
+    pub applied: bool,
+}
+
+/// A person Handy can recognise.
+#[derive(Clone, Debug, Serialize, Type)]
+pub struct KnownPerson {
+    pub name: String,
+    /// Meetings (or parts of one) their voice was learned from.
+    pub samples: u32,
 }
 
 // ---- Diarization job ------------------------------------------------------------
@@ -291,6 +322,10 @@ impl MeetingManager {
                 "ALTER TABLE meetings ADD COLUMN claude_excluded INTEGER NOT NULL DEFAULT 0;",
             )?;
         }
+        if !has_column(&conn, "voices_model")? {
+            conn.execute_batch("ALTER TABLE meetings ADD COLUMN voices_model TEXT;")?;
+        }
+        init_voices(&conn)?;
         Ok(())
     }
 
@@ -485,6 +520,7 @@ impl MeetingManager {
             audio_available,
             audio_expires_at: audio_expires_at(diarized_at, keep_audio, audio_available),
             claude_excluded,
+            voices: speaker_voices(&conn, id)?,
         })
     }
 
@@ -496,11 +532,177 @@ impl MeetingManager {
         } else {
             meeting.speaker_names.insert(key, name.trim().to_string());
         }
-        self.conn()?.execute(
+        let conn = self.conn()?;
+        conn.execute(
             "UPDATE meetings SET speaker_names_json = ?1 WHERE id = ?2",
             params![serde_json::to_string(&meeting.speaker_names)?, id],
         )?;
+        teach_voice(&conn, id, speaker, name)
+    }
+
+    // ---- voices -------------------------------------------------------------
+
+    /// Discard the name suggested for a speaker.
+    pub fn dismiss_voice(&self, id: i64, speaker: i32) -> Result<()> {
+        self.conn()?.execute(
+            "UPDATE voice_prints SET suggestion = NULL WHERE meeting_id = ?1 AND speaker = ?2",
+            params![id, speaker],
+        )?;
         Ok(())
+    }
+
+    /// People Handy can recognise, by name.
+    pub fn known_people(&self) -> Result<Vec<KnownPerson>> {
+        known_people(&self.conn()?)
+    }
+
+    /// Rename a known person; an existing name merges both.
+    pub fn rename_person(&self, from: &str, to: &str) -> Result<()> {
+        rename_person(&self.conn()?, from, to)
+    }
+
+    /// Forget a person's voice. Names in past meetings stay.
+    pub fn forget_person(&self, name: &str) -> Result<()> {
+        forget_person(&self.conn()?, name)
+    }
+
+    /// Listen to each speaker of a recording and compare them with the known
+    /// voices.
+    fn recognize_speakers(
+        &self,
+        wav_path: &Path,
+        segments: &[SpeakerSegment],
+    ) -> Result<Vec<HeardVoice>> {
+        if !self.model_ready(&VOICE_MODEL) {
+            return Ok(Vec::new());
+        }
+        let started = Instant::now();
+        let samples = crate::audio_toolkit::read_wav_samples(wav_path)
+            .with_context(|| format!("reading {}", wav_path.display()))?;
+        let known = known_voices(&self.conn()?)?;
+        let mut model = VoiceModel::load(&self.model_path(&VOICE_MODEL))?;
+        let mut turns: std::collections::BTreeMap<i32, Vec<(f64, f64)>> = Default::default();
+        for s in segments.iter().filter(|s| s.speaker > 0) {
+            turns.entry(s.speaker).or_default().push((s.start, s.end));
+        }
+        let mut heard = Vec::new();
+        for (speaker, turns) in turns {
+            if let Some(print) = model.print(&samples, &turns)? {
+                let recognition = voices::recognize(&print, &known);
+                heard.push(HeardVoice {
+                    speaker,
+                    print,
+                    recognition,
+                });
+            }
+        }
+        let named = heard
+            .iter()
+            .filter(|h| matches!(h.recognition, Recognition::Sure(_)))
+            .count();
+        info!(
+            "Listened to {} voices in {:.1}s; recognised {named}",
+            heard.len(),
+            started.elapsed().as_secs_f64()
+        );
+        Ok(heard)
+    }
+
+    /// Once per start, in the background: get the voice model and learn from
+    /// named meetings that still have their recording.
+    pub fn start_voice_learning(self: &Arc<Self>) {
+        let manager = self.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(VOICE_LEARNING_DELAY);
+            if let Err(e) = manager.learn_past_voices() {
+                warn!("Could not learn voices from past meetings: {e:#}");
+            }
+        });
+    }
+
+    fn learn_past_voices(&self) -> Result<()> {
+        // Nothing to recognise until meetings are in use.
+        if !self.model_ready(&DIAR_MODEL) {
+            return Ok(());
+        }
+        if !self.model_ready(&VOICE_MODEL) {
+            tauri::async_runtime::block_on(self.download_voice_model())?;
+        }
+        let pending: Vec<i64> = self
+            .conn()?
+            .prepare(
+                "SELECT id FROM meetings WHERE file_name != '' AND voices_model IS NOT ?1 ORDER BY id",
+            )?
+            .query_map(params![voices::MODEL_ID], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut learned = Vec::new();
+        for id in pending {
+            while self.job.lock().unwrap().is_some() {
+                std::thread::sleep(Duration::from_secs(5));
+            }
+            let meeting = self.get(id)?;
+            if !meeting.audio_available {
+                continue;
+            }
+            let segments: Vec<SpeakerSegment> = meeting
+                .utterances
+                .iter()
+                .map(|u| SpeakerSegment {
+                    start: u.start,
+                    end: u.end,
+                    speaker: u.speaker,
+                })
+                .collect();
+            let path = self.recordings_dir().join(&meeting.file_name);
+            match self.recognize_speakers(&path, &segments) {
+                Ok(heard) => {
+                    let mut conn = self.conn()?;
+                    // Names may have changed while listening.
+                    let names = self.get(id)?.speaker_names;
+                    store_voices(&mut conn, id, &heard, &names, true)?;
+                    learned.push(id);
+                }
+                Err(e) => warn!("Could not listen to meeting #{id}: {e:#}"),
+            }
+        }
+        if !learned.is_empty() {
+            // With everyone learned, suggest names in those meetings too.
+            suggest_names(&self.conn()?, &learned)?;
+            info!("Learned voices from {} past meeting(s)", learned.len());
+        }
+        Ok(())
+    }
+
+    async fn download_voice_model(&self) -> Result<()> {
+        use sha2::{Digest, Sha256};
+        info!("Downloading voice model {}", VOICE_MODEL.file);
+        let bytes = reqwest::get(VOICE_MODEL.url)
+            .await?
+            .error_for_status()?
+            .bytes()
+            .await?;
+        let digest = format!("{:x}", Sha256::digest(&bytes));
+        if digest != VOICE_MODEL_SHA256 {
+            bail!("{} has an unexpected checksum", VOICE_MODEL.file);
+        }
+        let dest = self.model_path(&VOICE_MODEL);
+        let part = dest.with_extension("onnx.part");
+        std::fs::write(&part, &bytes)?;
+        std::fs::rename(&part, &dest)?;
+        Ok(())
+    }
+
+    /// Keep what was heard with its meeting, and name the speakers.
+    fn save_voices(&self, id: i64, heard: &[HeardVoice]) {
+        if heard.is_empty() {
+            return;
+        }
+        let result = self
+            .conn()
+            .and_then(|mut conn| store_voices(&mut conn, id, heard, &HashMap::new(), false));
+        if let Err(e) = result {
+            warn!("Could not keep the voices of meeting #{id}: {e:#}");
+        }
     }
 
     /// Set the user part of the title; the date prefix always stays.
@@ -522,8 +724,9 @@ impl MeetingManager {
         if let Err(e) = self.delete_audio(id) {
             warn!("Could not delete the recording of meeting #{id}: {e:#}");
         }
-        self.conn()?
-            .execute("DELETE FROM meetings WHERE id = ?1", params![id])?;
+        let conn = self.conn()?;
+        conn.execute("DELETE FROM voice_prints WHERE meeting_id = ?1", params![id])?;
+        conn.execute("DELETE FROM meetings WHERE id = ?1", params![id])?;
         Ok(())
     }
 
@@ -763,6 +966,12 @@ impl MeetingManager {
             done_before += got;
             *self.download_progress.lock().unwrap() = (done_before, total);
         }
+        if !self.model_ready(&VOICE_MODEL) {
+            // Meetings work without it, so a failure isn't one.
+            if let Err(e) = self.download_voice_model().await {
+                warn!("Could not download the voice model: {e:#}");
+            }
+        }
         Ok(())
     }
 
@@ -991,12 +1200,19 @@ impl MeetingManager {
                 let _ = child.kill();
                 let _ = child.wait();
             }
+            let mut heard = Vec::new();
             let outcome = segments.and_then(|segments| {
                 info!(
                     "Diarized {label} into {} segments in {:.0}s; transcribing",
                     segments.len(),
                     started.elapsed().as_secs_f64()
                 );
+                heard = manager
+                    .recognize_speakers(&wav_path, &segments)
+                    .unwrap_or_else(|e| {
+                        warn!("Could not recognise the voices of {label}: {e:#}");
+                        Vec::new()
+                    });
                 manager.transcribe_meeting(&wav_path, &asr_model, &segments, options.enhance)
             });
             // The title as it stands now: it may have been typed meanwhile.
@@ -1028,6 +1244,7 @@ impl MeetingManager {
                         utterances,
                         &title,
                     )?;
+                    manager.save_voices(meeting_id, &heard);
                     if let Some(text) = plain {
                         let history = manager.app.state::<Arc<HistoryManager>>();
                         if let Err(e) = history.update_transcription(entry.id, text, None, None) {
@@ -1045,6 +1262,7 @@ impl MeetingManager {
                 }
                 JobSource::Meeting { id } => {
                     manager.replace_transcript(*id, utterances)?;
+                    manager.save_voices(*id, &heard);
                     let _ = manager
                         .app
                         .emit("meeting-updated", MeetingUpdatedEvent { meeting_id: *id });
@@ -1252,7 +1470,8 @@ impl MeetingManager {
         if changed == 0 {
             bail!("Meeting {id} no longer exists");
         }
-        Ok(())
+        // Speaker ids changed: what the user taught stays as loose samples.
+        detach_voices(&conn, id)
     }
 
     fn save_meeting(
@@ -1299,6 +1518,253 @@ impl MeetingManager {
         )?;
         Ok(conn.last_insert_rowid())
     }
+}
+
+// ---- Voice storage --------------------------------------------------------------
+
+/// A speaker of the recording being processed.
+struct HeardVoice {
+    speaker: i32,
+    print: VoicePrint,
+    recognition: Recognition,
+}
+
+/// `person` is set only by the user's own naming, and is what teaches;
+/// `suggestion` is a name from the voice, `applied` when it was filled in.
+fn init_voices(conn: &Connection) -> Result<()> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS voice_prints (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            meeting_id INTEGER,
+            speaker INTEGER NOT NULL,
+            person TEXT,
+            suggestion TEXT,
+            applied INTEGER NOT NULL DEFAULT 0,
+            embedding BLOB NOT NULL,
+            seconds REAL NOT NULL,
+            cohesion REAL NOT NULL,
+            model TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS voice_prints_meeting ON voice_prints (meeting_id, speaker);",
+    )?;
+    Ok(())
+}
+
+fn speaker_voices(conn: &Connection, meeting_id: i64) -> Result<Vec<SpeakerVoice>> {
+    Ok(conn
+        .prepare(
+            "SELECT speaker, suggestion, applied FROM voice_prints WHERE meeting_id = ?1 AND person IS NULL AND suggestion IS NOT NULL ORDER BY speaker",
+        )?
+        .query_map(params![meeting_id], |r| {
+            Ok(SpeakerVoice {
+                speaker: r.get(0)?,
+                name: r.get(1)?,
+                applied: r.get(2)?,
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+/// The user named a speaker (or cleared the name): that is what teaches.
+fn teach_voice(conn: &Connection, meeting_id: i64, speaker: i32, name: &str) -> Result<()> {
+    let name = name.trim();
+    let person = Some(name).filter(|n| voices::is_person_name(n));
+    conn.execute(
+        "UPDATE voice_prints SET person = ?1, suggestion = NULL, applied = 0 WHERE meeting_id = ?2 AND speaker = ?3",
+        params![person, meeting_id, speaker],
+    )?;
+    Ok(())
+}
+
+fn known_voices(conn: &Connection) -> Result<Vec<KnownVoice>> {
+    let rows: Vec<(String, Vec<u8>, f32, f32)> = conn
+        .prepare(
+            "SELECT person, embedding, seconds, cohesion FROM voice_prints WHERE person IS NOT NULL AND model = ?1",
+        )?
+        .query_map(params![voices::MODEL_ID], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|(person, blob, seconds, cohesion)| {
+            let print = VoicePrint {
+                embedding: voices::from_blob(&blob),
+                seconds,
+                cohesion,
+            };
+            print.teaches().then_some(KnownVoice {
+                person,
+                embedding: print.embedding,
+            })
+        })
+        .collect())
+}
+
+/// Save the voices heard in a meeting. Speakers in `names` were named by the
+/// user and teach; the rest get the recognised name, or only a suggestion
+/// when `suggest_only` (past meetings are never renamed on their own).
+fn store_voices(
+    conn: &mut Connection,
+    meeting_id: i64,
+    heard: &[HeardVoice],
+    names: &HashMap<String, String>,
+    suggest_only: bool,
+) -> Result<()> {
+    let tx = conn.transaction()?;
+    let json: String = tx.query_row(
+        "SELECT speaker_names_json FROM meetings WHERE id = ?1",
+        params![meeting_id],
+        |r| r.get(0),
+    )?;
+    let mut shown: HashMap<String, String> = serde_json::from_str(&json).unwrap_or_default();
+    tx.execute(
+        "DELETE FROM voice_prints WHERE meeting_id = ?1",
+        params![meeting_id],
+    )?;
+    for h in heard {
+        let key = h.speaker.to_string();
+        let given = names.get(&key);
+        let person = given.filter(|n| voices::is_person_name(n));
+        let (suggestion, applied) = match &h.recognition {
+            _ if given.is_some() => (None, false),
+            Recognition::Sure(name) => (Some(name), !suggest_only),
+            Recognition::Maybe(name) => (Some(name), false),
+            Recognition::Unknown => (None, false),
+        };
+        if let (Some(name), true) = (suggestion, applied) {
+            shown.insert(key, name.clone());
+        }
+        tx.execute(
+            "INSERT INTO voice_prints (meeting_id, speaker, person, suggestion, applied, embedding, seconds, cohesion, model) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                meeting_id,
+                h.speaker,
+                person,
+                suggestion,
+                applied,
+                voices::to_blob(&h.print.embedding),
+                h.print.seconds,
+                h.print.cohesion,
+                voices::MODEL_ID
+            ],
+        )?;
+    }
+    tx.execute(
+        "UPDATE meetings SET speaker_names_json = ?1, voices_model = ?2 WHERE id = ?3",
+        params![serde_json::to_string(&shown)?, voices::MODEL_ID, meeting_id],
+    )?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// Suggest names for the still unnamed speakers of these meetings.
+fn suggest_names(conn: &Connection, meetings: &[i64]) -> Result<()> {
+    let known = known_voices(conn)?;
+    for meeting_id in meetings {
+        let json: String = conn.query_row(
+            "SELECT speaker_names_json FROM meetings WHERE id = ?1",
+            params![meeting_id],
+            |r| r.get(0),
+        )?;
+        let names: HashMap<String, String> = serde_json::from_str(&json).unwrap_or_default();
+        let unnamed: Vec<(i64, i32, Vec<u8>, f32, f32)> = conn
+            .prepare(
+                "SELECT id, speaker, embedding, seconds, cohesion FROM voice_prints WHERE meeting_id = ?1 AND person IS NULL",
+            )?
+            .query_map(params![meeting_id], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        for (row, speaker, blob, seconds, cohesion) in unnamed {
+            if names.contains_key(&speaker.to_string()) {
+                continue;
+            }
+            let print = VoicePrint {
+                embedding: voices::from_blob(&blob),
+                seconds,
+                cohesion,
+            };
+            let suggestion = match voices::recognize(&print, &known) {
+                Recognition::Sure(name) | Recognition::Maybe(name) => Some(name),
+                Recognition::Unknown => None,
+            };
+            conn.execute(
+                "UPDATE voice_prints SET suggestion = ?1 WHERE id = ?2",
+                params![suggestion, row],
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// Before a meeting's speakers are found again: keep the voices the user
+/// named, without the meeting, and drop the rest.
+fn detach_voices(conn: &Connection, meeting_id: i64) -> Result<()> {
+    conn.execute(
+        "DELETE FROM voice_prints WHERE meeting_id = ?1 AND person IS NULL",
+        params![meeting_id],
+    )?;
+    conn.execute(
+        "UPDATE voice_prints SET meeting_id = NULL WHERE meeting_id = ?1",
+        params![meeting_id],
+    )?;
+    Ok(())
+}
+
+fn known_people(conn: &Connection) -> Result<Vec<KnownPerson>> {
+    let names: Vec<String> = conn
+        .prepare("SELECT person FROM voice_prints WHERE person IS NOT NULL ORDER BY id")?
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut people: std::collections::BTreeMap<String, KnownPerson> = Default::default();
+    for name in names {
+        let person = people
+            .entry(voices::fold_name(&name))
+            .or_insert(KnownPerson {
+                name: String::new(),
+                samples: 0,
+            });
+        person.samples += 1;
+        // The latest spelling wins.
+        person.name = name;
+    }
+    Ok(people.into_values().collect())
+}
+
+/// Row ids of every sample of a person, whatever the spelling.
+fn samples_of(conn: &Connection, name: &str) -> Result<Vec<i64>> {
+    let folded = voices::fold_name(name);
+    let rows: Vec<(i64, String)> = conn
+        .prepare("SELECT id, person FROM voice_prints WHERE person IS NOT NULL")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(rows
+        .into_iter()
+        .filter(|(_, person)| voices::fold_name(person) == folded)
+        .map(|(id, _)| id)
+        .collect())
+}
+
+fn rename_person(conn: &Connection, from: &str, to: &str) -> Result<()> {
+    let to = to.trim();
+    if !voices::is_person_name(to) {
+        bail!("Not a person's name: {to}");
+    }
+    for id in samples_of(conn, from)? {
+        conn.execute(
+            "UPDATE voice_prints SET person = ?1 WHERE id = ?2",
+            params![to, id],
+        )?;
+    }
+    Ok(())
+}
+
+fn forget_person(conn: &Connection, name: &str) -> Result<()> {
+    for id in samples_of(conn, name)? {
+        conn.execute("DELETE FROM voice_prints WHERE id = ?1", params![id])?;
+    }
+    Ok(())
 }
 
 /// An entry's transcription, if it has any.
@@ -1465,6 +1931,115 @@ pub fn err_string(e: anyhow::Error) -> String {
 
 #[cfg(test)]
 mod tests {
+    fn voice_db() -> super::Connection {
+        let conn = super::Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE meetings (id INTEGER PRIMARY KEY, speaker_names_json TEXT NOT NULL DEFAULT '{}', voices_model TEXT);
+             INSERT INTO meetings (id) VALUES (1), (2);",
+        )
+        .unwrap();
+        super::init_voices(&conn).unwrap();
+        conn
+    }
+
+    fn heard(speaker: i32, embedding: [f32; 2], recognition: super::Recognition) -> super::HeardVoice {
+        super::HeardVoice {
+            speaker,
+            print: super::VoicePrint {
+                embedding: embedding.to_vec(),
+                seconds: 40.0,
+                cohesion: 0.9,
+            },
+            recognition,
+        }
+    }
+
+    fn names_of(conn: &super::Connection, id: i64) -> std::collections::HashMap<String, String> {
+        let json: String = conn
+            .query_row(
+                "SELECT speaker_names_json FROM meetings WHERE id = ?1",
+                [id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        serde_json::from_str(&json).unwrap()
+    }
+
+    #[test]
+    fn only_the_user_teaches_voices() {
+        use super::Recognition::{Maybe, Sure};
+        let mut conn = voice_db();
+        let voices = [
+            heard(1, [1.0, 0.0], Sure("Ana".into())),
+            heard(2, [0.0, 1.0], Maybe("Luis".into())),
+        ];
+        super::store_voices(&mut conn, 1, &voices, &Default::default(), false).unwrap();
+        // The sure name is shown, the other only suggested; neither teaches.
+        let names = names_of(&conn, 1);
+        assert_eq!(names.get("1").map(String::as_str), Some("Ana"));
+        assert!(!names.contains_key("2"));
+        let shown = super::speaker_voices(&conn, 1).unwrap();
+        assert_eq!(
+            shown.iter().map(|v| (v.speaker, v.applied)).collect::<Vec<_>>(),
+            vec![(1, true), (2, false)]
+        );
+        assert!(super::known_voices(&conn).unwrap().is_empty());
+
+        super::teach_voice(&conn, 1, 2, "Luis").unwrap();
+        super::teach_voice(&conn, 1, 1, "Otros").unwrap();
+        let known = super::known_voices(&conn).unwrap();
+        assert_eq!(known.len(), 1);
+        assert_eq!(known[0].person, "Luis");
+        assert!(super::speaker_voices(&conn, 1).unwrap().is_empty());
+    }
+
+    #[test]
+    fn past_meetings_teach_and_get_suggestions_only() {
+        use super::Recognition::Unknown;
+        let mut conn = voice_db();
+        let names = [("1".to_string(), "Fernando Vizcaíno".to_string())].into();
+        super::store_voices(&mut conn, 1, &[heard(1, [1.0, 0.0], Unknown)], &names, true).unwrap();
+        super::store_voices(
+            &mut conn,
+            2,
+            &[heard(3, [1.0, 0.0], Unknown)],
+            &Default::default(),
+            true,
+        )
+        .unwrap();
+        super::suggest_names(&conn, &[1, 2]).unwrap();
+        assert!(names_of(&conn, 2).is_empty());
+        assert_eq!(
+            super::speaker_voices(&conn, 2).unwrap(),
+            vec![super::SpeakerVoice {
+                speaker: 3,
+                name: "Fernando Vizcaíno".into(),
+                applied: false
+            }]
+        );
+        assert!(super::speaker_voices(&conn, 1).unwrap().is_empty());
+    }
+
+    #[test]
+    fn people_merge_survive_reprocessing_and_can_be_forgotten() {
+        use super::Recognition::Unknown;
+        let mut conn = voice_db();
+        let names = [
+            ("1".to_string(), "Oscar Marino".to_string()),
+            ("2".to_string(), "Óscar Acevedo".to_string()),
+        ]
+        .into();
+        let voices = [heard(1, [1.0, 0.0], Unknown), heard(2, [1.0, 0.1], Unknown)];
+        super::store_voices(&mut conn, 1, &voices, &names, true).unwrap();
+        assert_eq!(super::known_people(&conn).unwrap().len(), 2);
+        super::rename_person(&conn, "oscar acevedo", "Oscar Marino").unwrap();
+        super::detach_voices(&conn, 1).unwrap();
+        let people = super::known_people(&conn).unwrap();
+        assert_eq!((people.len(), people[0].samples), (1, 2));
+        super::forget_person(&conn, "Oscar Marino").unwrap();
+        assert!(super::known_voices(&conn).unwrap().is_empty());
+    }
+
     use super::*;
 
     #[test]
@@ -1505,6 +2080,7 @@ mod tests {
             audio_available: false,
             audio_expires_at: None,
             claude_excluded: false,
+            voices: Vec::new(),
         };
         let text = claude_prompt(&meeting, "DIARIZADA", Some(" ORIGINAL "));
         assert!(text.contains("handy_id: 66"));

@@ -892,6 +892,21 @@
       "done": "Meeting ready",
       "view": "View",
       "failed": "Could not process the meeting: {{error}}"
+    },
+    "voices": {
+      "title": "Known voices",
+      "description": "Handy recognises these people in new meetings. It learns when you name or confirm a speaker. Voices never leave this computer.",
+      "empty": "No voices yet. Name the speakers of a meeting to start.",
+      "name": "Name",
+      "samples_one": "{{count}} sample",
+      "samples_other": "{{count}} samples",
+      "forget": "Forget the voice of {{name}}",
+      "confirmForget": "Forget the voice of {{name}}? Names in past meetings stay.",
+      "confirmMerge": "Merge {{from}} into {{to}}? Their voices will count as one person.",
+      "recognized": "Recognised by voice. Click to confirm",
+      "suggestion": "{{name}}?",
+      "confirm": "Yes, this is {{name}}",
+      "dismiss": "No, someone else"
     }
   },
   "meetingMark": {

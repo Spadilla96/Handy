@@ -9,6 +9,7 @@ import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import {
+  AudioLines,
   Ban,
   Check,
   Copy,
@@ -31,9 +32,11 @@ import {
   type Meeting,
   type MeetingSummary,
   type ModelInfo,
+  type SpeakerVoice,
   type Utterance,
 } from "@/bindings";
 import { MeetingJobProgress } from "./MeetingJobProgress";
+import { VoicesDialog } from "./VoicesDialog";
 import { speakerColor } from "./speakerColors";
 import { Button } from "../../ui/Button";
 import { EditableTitle } from "../../ui/EditableTitle";
@@ -238,6 +241,10 @@ interface SpeakerStripProps {
   /** Jump to a speaker's first utterance (its index and start time). */
   onJump: (index: number, start: number) => void;
   onRename: (speaker: number) => void;
+  /** Names recognised or suggested from the speakers' voices. */
+  voices: SpeakerVoice[];
+  onConfirmVoice: (voice: SpeakerVoice) => void;
+  onDismissVoice: (voice: SpeakerVoice) => void;
 }
 
 /** One compact pill per detected speaker, to find and hear each voice. */
@@ -247,6 +254,9 @@ const SpeakerStrip: React.FC<SpeakerStripProps> = ({
   hint,
   onJump,
   onRename,
+  voices,
+  onConfirmVoice,
+  onDismissVoice,
 }) => {
   const { t } = useTranslation();
   // Every utterance index per speaker, so repeated clicks can walk through
@@ -286,7 +296,9 @@ const SpeakerStrip: React.FC<SpeakerStripProps> = ({
         <Info size={12} />
       </span>
       <div className="flex-1 min-w-0 flex gap-1.5 overflow-x-auto pb-1">
-        {sorted.map(([speaker, indices]) => (
+        {sorted.map(([speaker, indices]) => {
+          const voice = voices.find((v) => v.speaker === speaker);
+          return (
           <div
             key={speaker}
             className="group shrink-0 inline-flex items-center rounded-full border border-mid-gray/25 bg-mid-gray/5 hover:bg-mid-gray/15 transition-colors"
@@ -315,8 +327,47 @@ const SpeakerStrip: React.FC<SpeakerStripProps> = ({
             >
               <Pencil size={11} />
             </button>
+            {voice?.applied && (
+              <button
+                type="button"
+                className="pe-2 py-1 text-logo-primary hover:opacity-70 cursor-pointer"
+                aria-label={t("meetings.voices.recognized")}
+                title={t("meetings.voices.recognized")}
+                onClick={() => onConfirmVoice(voice)}
+              >
+                <AudioLines size={12} />
+              </button>
+            )}
+            {voice && !voice.applied && (
+              <span className="inline-flex items-center gap-0.5 border-s border-mid-gray/25 ps-2 pe-1.5 text-xs text-logo-primary">
+                <span className="max-w-[9rem] truncate">
+                  {t("meetings.voices.suggestion", { name: voice.name })}
+                </span>
+                <button
+                  type="button"
+                  className="p-1 rounded-full hover:bg-mid-gray/20 cursor-pointer"
+                  aria-label={t("meetings.voices.confirm", {
+                    name: voice.name,
+                  })}
+                  title={t("meetings.voices.confirm", { name: voice.name })}
+                  onClick={() => onConfirmVoice(voice)}
+                >
+                  <Check size={12} />
+                </button>
+                <button
+                  type="button"
+                  className="p-1 rounded-full text-mid-gray hover:bg-mid-gray/20 cursor-pointer"
+                  aria-label={t("meetings.voices.dismiss")}
+                  title={t("meetings.voices.dismiss")}
+                  onClick={() => onDismissVoice(voice)}
+                >
+                  <X size={12} />
+                </button>
+              </span>
+            )}
           </div>
-        ))}
+          );
+        })}
       </div>
     </div>
   );
@@ -382,6 +433,9 @@ export const MeetingsSettings: React.FC = () => {
     name: string;
   } | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [voicesOpen, setVoicesOpen] = useState(false);
+  // Names offered while typing a speaker's.
+  const [peopleNames, setPeopleNames] = useState<string[]>([]);
   const playerRef = useRef<AudioPlayerHandle>(null);
   const transcriptRef = useRef<HTMLDivElement>(null);
   const lastUserScrollRef = useRef(0);
@@ -517,6 +571,24 @@ export const MeetingsSettings: React.FC = () => {
     openMeeting(selected.id);
   };
 
+  const confirmVoice = async (voice: SpeakerVoice) => {
+    if (!selected) return;
+    const res = await commands.renameMeetingSpeaker(
+      selected.id,
+      voice.speaker,
+      voice.name,
+    );
+    if (res.status === "error") setError(res.error);
+    openMeeting(selected.id);
+  };
+
+  const dismissVoice = async (voice: SpeakerVoice) => {
+    if (!selected) return;
+    const res = await commands.dismissSpeakerVoice(selected.id, voice.speaker);
+    if (res.status === "error") setError(res.error);
+    openMeeting(selected.id);
+  };
+
   const saveTitle = async () => {
     if (!selected || editingTitle === null) return;
     const res = await commands.renameMeeting(selected.id, editingTitle.trim());
@@ -634,6 +706,9 @@ export const MeetingsSettings: React.FC = () => {
     setEditingSpeaker({
       speaker,
       name: selected.speaker_names[String(speaker)] ?? "",
+    });
+    void commands.listKnownPeople().then((res) => {
+      if (res.status === "ok") setPeopleNames(res.data.map((p) => p.name));
     });
   };
 
@@ -982,6 +1057,9 @@ export const MeetingsSettings: React.FC = () => {
               }
               onJump={jumpTo}
               onRename={startRenameSpeaker}
+              voices={selected.voices}
+              onConfirmVoice={(voice) => void confirmVoice(voice)}
+              onDismissVoice={(voice) => void dismissVoice(voice)}
             />
 
             {editingSpeaker && (
@@ -993,6 +1071,7 @@ export const MeetingsSettings: React.FC = () => {
                 </label>
                 <input
                   autoFocus
+                  list="known-people"
                   className="flex-1 bg-transparent border-b border-mid-gray/40 text-sm focus:outline-none"
                   value={editingSpeaker.name}
                   onChange={(e) =>
@@ -1004,6 +1083,11 @@ export const MeetingsSettings: React.FC = () => {
                   onBlur={saveSpeakerName}
                   onKeyDown={(e) => e.key === "Enter" && saveSpeakerName()}
                 />
+                <datalist id="known-people">
+                  {peopleNames.map((name) => (
+                    <option key={name} value={name} />
+                  ))}
+                </datalist>
               </div>
             )}
             {notice && <p className="text-xs text-mid-gray">{notice}</p>}
@@ -1070,6 +1154,16 @@ export const MeetingsSettings: React.FC = () => {
           <h2 className="text-xs font-medium text-mid-gray uppercase tracking-wide">
             {t("meetings.list.title")}
           </h2>
+          <div className="flex items-center gap-2">
+          <button
+            type="button"
+            className="cursor-pointer text-mid-gray hover:text-text"
+            title={t("meetings.voices.title")}
+            aria-label={t("meetings.voices.title")}
+            onClick={() => setVoicesOpen(true)}
+          >
+            <AudioLines size={14} />
+          </button>
           <details className="relative">
             <summary
               className="list-none cursor-pointer text-mid-gray hover:text-text"
@@ -1083,6 +1177,7 @@ export const MeetingsSettings: React.FC = () => {
               <p>{t("meetings.howTo")}</p>
             </div>
           </details>
+          </div>
         </div>
 
         {job && (
@@ -1214,6 +1309,7 @@ export const MeetingsSettings: React.FC = () => {
         </div>
       </div>
       {detailView}
+      {voicesOpen && <VoicesDialog onClose={() => setVoicesOpen(false)} />}
     </div>
   );
 };

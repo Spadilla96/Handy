@@ -6,7 +6,7 @@ use tauri::{AppHandle, Emitter, Manager};
 
 use crate::managers::history::HistoryManager;
 use crate::managers::meeting::{
-    err_string, DiarizationJob, JobOptions, Meeting, MeetingManager, MeetingModelsStatus,
+    err_string, DiarizationJob, JobOptions, KnownPerson, Meeting, MeetingManager, MeetingModelsStatus,
     MeetingSummary,
 };
 
@@ -49,6 +49,34 @@ pub fn rename_meeting_speaker(
     manager(&app)
         .rename_speaker(id, speaker, &name)
         .map_err(err_string)
+}
+
+/// Discard the name suggested for a speaker from their voice.
+#[tauri::command]
+#[specta::specta]
+pub fn dismiss_speaker_voice(app: AppHandle, id: i64, speaker: i32) -> Result<(), String> {
+    manager(&app).dismiss_voice(id, speaker).map_err(err_string)
+}
+
+/// People Handy can recognise by voice.
+#[tauri::command]
+#[specta::specta]
+pub fn list_known_people(app: AppHandle) -> Result<Vec<KnownPerson>, String> {
+    manager(&app).known_people().map_err(err_string)
+}
+
+/// Rename a known person; using another person's name merges both.
+#[tauri::command]
+#[specta::specta]
+pub fn rename_known_person(app: AppHandle, from: String, to: String) -> Result<(), String> {
+    manager(&app).rename_person(&from, &to).map_err(err_string)
+}
+
+/// Delete a person's voice samples.
+#[tauri::command]
+#[specta::specta]
+pub fn forget_known_person(app: AppHandle, name: String) -> Result<(), String> {
+    manager(&app).forget_person(&name).map_err(err_string)
 }
 
 #[tauri::command]

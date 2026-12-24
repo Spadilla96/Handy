@@ -892,6 +892,21 @@
       "done": "Reunión lista",
       "view": "Ver",
       "failed": "No se pudo procesar la reunión: {{error}}"
+    },
+    "voices": {
+      "title": "Voces conocidas",
+      "description": "Handy reconoce a estas personas en las reuniones nuevas. Aprende cuando nombras o confirmas a un hablante. Las voces nunca salen de este computador.",
+      "empty": "Todavía no hay voces. Nombra a los hablantes de una reunión para empezar.",
+      "name": "Nombre",
+      "samples_one": "{{count}} muestra",
+      "samples_other": "{{count}} muestras",
+      "forget": "Olvidar la voz de {{name}}",
+      "confirmForget": "¿Olvidar la voz de {{name}}? Los nombres en reuniones pasadas se conservan.",
+      "confirmMerge": "¿Unir a {{from}} con {{to}}? Sus voces contarán como una sola persona.",
+      "recognized": "Reconocido por la voz. Clic para confirmar",
+      "suggestion": "¿{{name}}?",
+      "confirm": "Sí, es {{name}}",
+      "dismiss": "No, es otra persona"
     }
   },
   "meetingMark": {

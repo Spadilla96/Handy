@@ -223,6 +223,7 @@ fn initialize_core_logic(app_handle: &AppHandle) {
         Ok(meeting_manager) => {
             let meeting_manager = Arc::new(meeting_manager);
             meeting_manager.start_audio_cleanup();
+            meeting_manager.start_voice_learning();
             if let Err(e) = meeting_manager.backfill_raw_text() {
                 log::warn!("Could not keep the original text of past meetings: {e:#}");
             }
@@ -778,6 +779,10 @@ pub fn run(cli_args: CliArgs) {
             commands::meeting::get_meeting,
             commands::meeting::rename_meeting_speaker,
             commands::meeting::rename_meeting,
+            commands::meeting::dismiss_speaker_voice,
+            commands::meeting::list_known_people,
+            commands::meeting::rename_known_person,
+            commands::meeting::forget_known_person,
             commands::meeting::delete_meeting,
             commands::meeting::delete_meeting_audio,
             commands::meeting::set_meeting_keep_audio,

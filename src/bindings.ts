@@ -843,6 +843,38 @@ async renameMeetingSpeaker(id: number, speaker: number, name: string) : Promise<
     else return { status: "error", error: e  as any };
 }
 },
+async dismissSpeakerVoice(id: number, speaker: number) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("dismiss_speaker_voice", { id, speaker }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async listKnownPeople() : Promise<Result<KnownPerson[], string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("list_known_people") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async renameKnownPerson(from: string, to: string) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("rename_known_person", { from, to }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async forgetKnownPerson(name: string) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("forget_known_person", { name }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async renameMeeting(id: number, name: string) : Promise<Result<null, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("rename_meeting", { id, name }) };
@@ -1475,7 +1507,9 @@ utterances: Utterance[] }
 export type MeetingSavedEvent = { history_id: number; meeting_id: number }
 export type MeetingUpdatedEvent = { meeting_id: number }
 export type DiarizeFailedEvent = { history_id: number | null; meeting_id: number | null; message: string; cancelled: boolean }
-export type Meeting = { id: number; started_at: number; ended_at: number; title: string; name: string; file_name: string; utterances: Utterance[]; speaker_names: Partial<{ [key in string]: string }>; keep_audio: boolean; audio_available: boolean; audio_expires_at: number | null; claude_excluded: boolean }
+export type Meeting = { id: number; started_at: number; ended_at: number; title: string; name: string; file_name: string; utterances: Utterance[]; speaker_names: Partial<{ [key in string]: string }>; keep_audio: boolean; audio_available: boolean; audio_expires_at: number | null; claude_excluded: boolean; voices: SpeakerVoice[] }
+export type SpeakerVoice = { speaker: number; name: string; applied: boolean }
+export type KnownPerson = { name: string; samples: number }
 export type AudioSource = "microphone" | "system" | "microphone_and_system"
 export type MicState = { 
 /**
