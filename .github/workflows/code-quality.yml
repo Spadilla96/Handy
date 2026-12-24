@@ -50,13 +50,17 @@ jobs:
         run: bun run check:translations
 
       - name: Check model language coverage
+        if: ${{ !cancelled() }}
         run: bun run check:model-languages
 
       - name: Test keyboard utilities
+        if: ${{ !cancelled() }}
         run: bun run test:keyboard
 
       - name: Run ESLint
+        if: ${{ !cancelled() }}
         run: bun run lint
 
       - name: Run prettier
+        if: ${{ !cancelled() }}
         run: bun run format:check
