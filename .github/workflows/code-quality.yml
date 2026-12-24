@@ -64,3 +64,11 @@ jobs:
       - name: Run prettier
         if: ${{ !cancelled() }}
         run: bun run format:check
+
+      # Formats everything and prints the patch, for machines without the tools.
+      - name: Show formatting fixes
+        if: ${{ failure() }}
+        run: |
+          bunx prettier --write src scripts .github docs/superpowers > /dev/null
+          (cd src-tauri && cargo fmt)
+          git --no-pager diff --no-color
