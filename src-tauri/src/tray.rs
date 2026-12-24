@@ -340,12 +340,10 @@ fn animation_tick(app: &AppHandle) -> bool {
 
 fn spawn_recording_animation(app: &AppHandle) {
     let app = app.clone();
-    std::thread::spawn(move || {
-        loop {
-            std::thread::sleep(std::time::Duration::from_millis(RECORDING_FRAME_MS));
-            if !animation_tick(&app) {
-                break;
-            }
+    std::thread::spawn(move || loop {
+        std::thread::sleep(std::time::Duration::from_millis(RECORDING_FRAME_MS));
+        if !animation_tick(&app) {
+            break;
         }
     });
 }
@@ -388,7 +386,12 @@ fn sync_tray_with(app: &AppHandle, update: impl FnOnce(&mut TrayInner)) {
         if start_animation {
             inner.anim_running = true;
         }
-        (inner.next_seq, inner.icon_state, inner.frame, start_animation)
+        (
+            inner.next_seq,
+            inner.icon_state,
+            inner.frame,
+            start_animation,
+        )
     };
     if start_animation {
         spawn_recording_animation(app);
@@ -925,7 +928,12 @@ mod tests {
         // Frames advance, wrap around, and are distinct from the idle icon.
         let f0 = get_icon_path(AppTheme::Dark, TrayIconState::Recording, false, 0);
         let f1 = get_icon_path(AppTheme::Dark, TrayIconState::Recording, false, 1);
-        let wrap = get_icon_path(AppTheme::Dark, TrayIconState::Recording, false, RECORDING_FRAMES);
+        let wrap = get_icon_path(
+            AppTheme::Dark,
+            TrayIconState::Recording,
+            false,
+            RECORDING_FRAMES,
+        );
         let idle = get_icon_path(AppTheme::Dark, TrayIconState::Idle, false, 0);
         assert_ne!(f0, f1);
         assert_eq!(f0, wrap);

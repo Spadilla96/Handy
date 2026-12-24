@@ -725,7 +725,10 @@ impl MeetingManager {
             warn!("Could not delete the recording of meeting #{id}: {e:#}");
         }
         let conn = self.conn()?;
-        conn.execute("DELETE FROM voice_prints WHERE meeting_id = ?1", params![id])?;
+        conn.execute(
+            "DELETE FROM voice_prints WHERE meeting_id = ?1",
+            params![id],
+        )?;
         conn.execute("DELETE FROM meetings WHERE id = ?1", params![id])?;
         Ok(())
     }
@@ -809,7 +812,11 @@ impl MeetingManager {
     pub fn markdown(&self, id: i64) -> Result<String> {
         let m = self.get(id)?;
         let started = chrono::DateTime::from_timestamp(m.started_at, 0)
-            .map(|t| t.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M").to_string())
+            .map(|t| {
+                t.with_timezone(&chrono::Local)
+                    .format("%Y-%m-%d %H:%M")
+                    .to_string()
+            })
             .unwrap_or_default();
         let mut out = format!("# {}\n\n_{}_\n\n", m.title, started);
         for u in &m.utterances {
@@ -909,7 +916,9 @@ impl MeetingManager {
         }
         let result = self.download_missing().await;
         *self.downloading.lock().unwrap() = false;
-        let _ = self.app.emit("meeting-models-progress", self.models_status());
+        let _ = self
+            .app
+            .emit("meeting-models-progress", self.models_status());
         result
     }
 
@@ -953,14 +962,21 @@ impl MeetingManager {
                 if last_emit.elapsed() > Duration::from_millis(250) {
                     last_emit = Instant::now();
                     *self.download_progress.lock().unwrap() = (done_before + got, total);
-                    let _ = self.app.emit("meeting-models-progress", self.models_status());
+                    let _ = self
+                        .app
+                        .emit("meeting-models-progress", self.models_status());
                 }
             }
             file.flush()?;
             drop(file);
             if got != spec.size {
                 let _ = std::fs::remove_file(&part);
-                bail!("{} downloaded {} bytes, expected {}", spec.file, got, spec.size);
+                bail!(
+                    "{} downloaded {} bytes, expected {}",
+                    spec.file,
+                    got,
+                    spec.size
+                );
             }
             std::fs::rename(&part, &dest)?;
             done_before += got;
@@ -1237,13 +1253,8 @@ impl MeetingManager {
                         .is_empty()
                         .then(|| plain_meeting_text(&utterances))
                         .filter(|t| !t.is_empty());
-                    let meeting_id = manager.save_meeting(
-                        entry,
-                        &file_name,
-                        duration,
-                        utterances,
-                        &title,
-                    )?;
+                    let meeting_id =
+                        manager.save_meeting(entry, &file_name, duration, utterances, &title)?;
                     manager.save_voices(meeting_id, &heard);
                     if let Some(text) = plain {
                         let history = manager.app.state::<Arc<HistoryManager>>();
@@ -1343,7 +1354,11 @@ impl MeetingManager {
         if enhance {
             samples = crate::audio_toolkit::enhance::enhance_speech(&samples);
         }
-        let tm = self.app.state::<Arc<TranscriptionManager>>().inner().clone();
+        let tm = self
+            .app
+            .state::<Arc<TranscriptionManager>>()
+            .inner()
+            .clone();
         let swapped = tm.get_current_model().as_deref() != Some(model_id);
         if swapped {
             tm.load_model(model_id)?;
@@ -1875,16 +1890,13 @@ fn wav_duration_secs(path: &Path) -> Result<f64> {
 }
 
 fn speaker_label(names: &HashMap<String, String>, speaker: i32) -> String {
-    names
-        .get(&speaker.to_string())
-        .cloned()
-        .unwrap_or_else(|| {
-            if speaker > 0 {
-                format!("Hablante {speaker}")
-            } else {
-                "Hablante ?".to_string()
-            }
-        })
+    names.get(&speaker.to_string()).cloned().unwrap_or_else(|| {
+        if speaker > 0 {
+            format!("Hablante {speaker}")
+        } else {
+            "Hablante ?".to_string()
+        }
+    })
 }
 
 fn format_ts(secs: f64) -> String {
@@ -1942,7 +1954,11 @@ mod tests {
         conn
     }
 
-    fn heard(speaker: i32, embedding: [f32; 2], recognition: super::Recognition) -> super::HeardVoice {
+    fn heard(
+        speaker: i32,
+        embedding: [f32; 2],
+        recognition: super::Recognition,
+    ) -> super::HeardVoice {
         super::HeardVoice {
             speaker,
             print: super::VoicePrint {
@@ -1980,7 +1996,10 @@ mod tests {
         assert!(!names.contains_key("2"));
         let shown = super::speaker_voices(&conn, 1).unwrap();
         assert_eq!(
-            shown.iter().map(|v| (v.speaker, v.applied)).collect::<Vec<_>>(),
+            shown
+                .iter()
+                .map(|v| (v.speaker, v.applied))
+                .collect::<Vec<_>>(),
             vec![(1, true), (2, false)]
         );
         assert!(super::known_voices(&conn).unwrap().is_empty());

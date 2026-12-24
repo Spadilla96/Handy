@@ -507,7 +507,12 @@ mod tests {
     #[test]
     fn picks_the_longest_turns_within_the_limit() {
         let turns: Vec<(f64, f64)> = (0..20)
-            .map(|i| (i as f64 * 20.0, i as f64 * 20.0 + if i == 7 { 15.0 } else { 5.0 }))
+            .map(|i| {
+                (
+                    i as f64 * 20.0,
+                    i as f64 * 20.0 + if i == 7 { 15.0 } else { 5.0 },
+                )
+            })
             .chain([(500.0, 501.0)])
             .collect();
         let picked = pick_pieces(&turns);

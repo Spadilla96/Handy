@@ -215,10 +215,7 @@ pub async fn get_available_microphones() -> Result<Vec<AudioDevice>, String> {
 #[tauri::command]
 #[specta::specta]
 pub async fn set_selected_microphone(app: AppHandle, device_name: String) -> Result<(), String> {
-    if app
-        .state::<Arc<AudioRecordingManager>>()
-        .is_recording()
-    {
+    if app.state::<Arc<AudioRecordingManager>>().is_recording() {
         return Err("Cannot change audio devices or source while recording".to_string());
     }
     let mut settings = get_settings(&app);
@@ -242,10 +239,7 @@ pub async fn set_selected_microphone(app: AppHandle, device_name: String) -> Res
 #[tauri::command]
 #[specta::specta]
 pub async fn set_audio_source(app: AppHandle, source: AudioSource) -> Result<(), String> {
-    if app
-        .state::<Arc<AudioRecordingManager>>()
-        .is_recording()
-    {
+    if app.state::<Arc<AudioRecordingManager>>().is_recording() {
         return Err("Cannot change audio devices or source while recording".to_string());
     }
     if source.captures_system() && !cfg!(target_os = "windows") {
@@ -312,10 +306,7 @@ pub fn get_mic_state(app: AppHandle) -> MicState {
 #[tauri::command]
 #[specta::specta]
 pub async fn set_system_audio_device(app: AppHandle, device_name: String) -> Result<(), String> {
-    if app
-        .state::<Arc<AudioRecordingManager>>()
-        .is_recording()
-    {
+    if app.state::<Arc<AudioRecordingManager>>().is_recording() {
         return Err("Cannot change audio devices or source while recording".to_string());
     }
     let mut settings = get_settings(&app);

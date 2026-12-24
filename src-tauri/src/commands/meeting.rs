@@ -6,8 +6,8 @@ use tauri::{AppHandle, Emitter, Manager};
 
 use crate::managers::history::HistoryManager;
 use crate::managers::meeting::{
-    err_string, DiarizationJob, JobOptions, KnownPerson, Meeting, MeetingManager, MeetingModelsStatus,
-    MeetingSummary,
+    err_string, DiarizationJob, JobOptions, KnownPerson, Meeting, MeetingManager,
+    MeetingModelsStatus, MeetingSummary,
 };
 
 fn manager(app: &AppHandle) -> Arc<MeetingManager> {
@@ -157,11 +157,7 @@ pub async fn export_meeting_prompt(app: AppHandle, id: i64) -> Result<String, St
 /// Leave a meeting out of (or back into) the daily ingestion by Claude.
 #[tauri::command]
 #[specta::specta]
-pub fn set_meeting_claude_excluded(
-    app: AppHandle,
-    id: i64,
-    excluded: bool,
-) -> Result<(), String> {
+pub fn set_meeting_claude_excluded(app: AppHandle, id: i64, excluded: bool) -> Result<(), String> {
     manager(&app)
         .set_claude_excluded(id, excluded)
         .map_err(err_string)
@@ -256,11 +252,7 @@ pub fn write_pending_meeting(app: &AppHandle, value: PendingMeeting) {
 }
 
 pub fn current_pending_meeting(app: &AppHandle) -> PendingMeeting {
-    app.state::<PendingMeetingState>()
-        .0
-        .lock()
-        .unwrap()
-        .clone()
+    app.state::<PendingMeetingState>().0.lock().unwrap().clone()
 }
 
 /// Read and clear the flag (used when a recording ends).

@@ -870,8 +870,7 @@ impl ShortcutAction for TranscribeAction {
                             // Save to history if WAV was saved
                             // Flagged as a meeting while recording? Always consume
                             // the flag so it never leaks into the next recording.
-                            let pending_meeting =
-                                take_pending_meeting_for(&ah, &teams_call);
+                            let pending_meeting = take_pending_meeting_for(&ah, &teams_call);
                             if wav_saved {
                                 match hm.save_entry(
                                     file_name,
@@ -882,11 +881,7 @@ impl ShortcutAction for TranscribeAction {
                                 ) {
                                     Ok(entry) => {
                                         if pending_meeting.enabled {
-                                            start_pending_meeting(
-                                                &ah,
-                                                entry,
-                                                pending_meeting.name,
-                                            );
+                                            start_pending_meeting(&ah, entry, pending_meeting.name);
                                         }
                                     }
                                     Err(err) => error!("Failed to save history entry: {}", err),
@@ -946,8 +941,7 @@ impl ShortcutAction for TranscribeAction {
                             // message is also in handy.log via the line above.
                             let _ = ah.emit("transcription-error", err.to_string());
                             // Save entry with empty text so user can retry
-                            let pending_meeting =
-                                take_pending_meeting_for(&ah, &teams_call);
+                            let pending_meeting = take_pending_meeting_for(&ah, &teams_call);
                             if wav_saved {
                                 match hm.save_entry(
                                     file_name,
@@ -958,11 +952,9 @@ impl ShortcutAction for TranscribeAction {
                                 ) {
                                     // Meetings are transcribed separately, so
                                     // this one can still be processed.
-                                    Ok(entry) if pending_meeting.enabled => start_pending_meeting(
-                                        &ah,
-                                        entry,
-                                        pending_meeting.name,
-                                    ),
+                                    Ok(entry) if pending_meeting.enabled => {
+                                        start_pending_meeting(&ah, entry, pending_meeting.name)
+                                    }
                                     Ok(_) => {}
                                     Err(save_err) => {
                                         error!("Failed to save failed history entry: {}", save_err)

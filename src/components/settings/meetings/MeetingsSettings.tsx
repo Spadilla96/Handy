@@ -299,73 +299,73 @@ const SpeakerStrip: React.FC<SpeakerStripProps> = ({
         {sorted.map(([speaker, indices]) => {
           const voice = voices.find((v) => v.speaker === speaker);
           return (
-          <div
-            key={speaker}
-            className="group shrink-0 inline-flex items-center rounded-full border border-mid-gray/25 bg-mid-gray/5 hover:bg-mid-gray/15 transition-colors"
-          >
-            <button
-              type="button"
-              className="inline-flex items-center gap-1.5 ps-2.5 pe-1.5 py-1 text-xs cursor-pointer"
-              title={t("meetings.detail.jumpToSpeaker")}
-              onClick={() => jumpToNext(speaker, indices)}
+            <div
+              key={speaker}
+              className="group shrink-0 inline-flex items-center rounded-full border border-mid-gray/25 bg-mid-gray/5 hover:bg-mid-gray/15 transition-colors"
             >
-              <span
-                className={`size-2 rounded-full bg-current ${speakerColor(speaker)}`}
-              />
-              <span className="font-medium max-w-[9rem] truncate">
-                {nameFor(speaker)}
-              </span>
-              <span className="text-mid-gray tabular-nums">
-                {indices.length}
-              </span>
-            </button>
-            <button
-              type="button"
-              className="pe-2 ps-0.5 py-1 text-mid-gray opacity-0 group-hover:opacity-100 focus:opacity-100 hover:text-logo-primary cursor-pointer"
-              title={t("meetings.detail.renameSpeaker")}
-              onClick={() => onRename(speaker)}
-            >
-              <Pencil size={11} />
-            </button>
-            {voice?.applied && (
               <button
                 type="button"
-                className="pe-2 py-1 text-logo-primary hover:opacity-70 cursor-pointer"
-                aria-label={t("meetings.voices.recognized")}
-                title={t("meetings.voices.recognized")}
-                onClick={() => onConfirmVoice(voice)}
+                className="inline-flex items-center gap-1.5 ps-2.5 pe-1.5 py-1 text-xs cursor-pointer"
+                title={t("meetings.detail.jumpToSpeaker")}
+                onClick={() => jumpToNext(speaker, indices)}
               >
-                <AudioLines size={12} />
-              </button>
-            )}
-            {voice && !voice.applied && (
-              <span className="inline-flex items-center gap-0.5 border-s border-mid-gray/25 ps-2 pe-1.5 text-xs text-logo-primary">
-                <span className="max-w-[9rem] truncate">
-                  {t("meetings.voices.suggestion", { name: voice.name })}
+                <span
+                  className={`size-2 rounded-full bg-current ${speakerColor(speaker)}`}
+                />
+                <span className="font-medium max-w-[9rem] truncate">
+                  {nameFor(speaker)}
                 </span>
+                <span className="text-mid-gray tabular-nums">
+                  {indices.length}
+                </span>
+              </button>
+              <button
+                type="button"
+                className="pe-2 ps-0.5 py-1 text-mid-gray opacity-0 group-hover:opacity-100 focus:opacity-100 hover:text-logo-primary cursor-pointer"
+                title={t("meetings.detail.renameSpeaker")}
+                onClick={() => onRename(speaker)}
+              >
+                <Pencil size={11} />
+              </button>
+              {voice?.applied && (
                 <button
                   type="button"
-                  className="p-1 rounded-full hover:bg-mid-gray/20 cursor-pointer"
-                  aria-label={t("meetings.voices.confirm", {
-                    name: voice.name,
-                  })}
-                  title={t("meetings.voices.confirm", { name: voice.name })}
+                  className="pe-2 py-1 text-logo-primary hover:opacity-70 cursor-pointer"
+                  aria-label={t("meetings.voices.recognized")}
+                  title={t("meetings.voices.recognized")}
                   onClick={() => onConfirmVoice(voice)}
                 >
-                  <Check size={12} />
+                  <AudioLines size={12} />
                 </button>
-                <button
-                  type="button"
-                  className="p-1 rounded-full text-mid-gray hover:bg-mid-gray/20 cursor-pointer"
-                  aria-label={t("meetings.voices.dismiss")}
-                  title={t("meetings.voices.dismiss")}
-                  onClick={() => onDismissVoice(voice)}
-                >
-                  <X size={12} />
-                </button>
-              </span>
-            )}
-          </div>
+              )}
+              {voice && !voice.applied && (
+                <span className="inline-flex items-center gap-0.5 border-s border-mid-gray/25 ps-2 pe-1.5 text-xs text-logo-primary">
+                  <span className="max-w-[9rem] truncate">
+                    {t("meetings.voices.suggestion", { name: voice.name })}
+                  </span>
+                  <button
+                    type="button"
+                    className="p-1 rounded-full hover:bg-mid-gray/20 cursor-pointer"
+                    aria-label={t("meetings.voices.confirm", {
+                      name: voice.name,
+                    })}
+                    title={t("meetings.voices.confirm", { name: voice.name })}
+                    onClick={() => onConfirmVoice(voice)}
+                  >
+                    <Check size={12} />
+                  </button>
+                  <button
+                    type="button"
+                    className="p-1 rounded-full text-mid-gray hover:bg-mid-gray/20 cursor-pointer"
+                    aria-label={t("meetings.voices.dismiss")}
+                    title={t("meetings.voices.dismiss")}
+                    onClick={() => onDismissVoice(voice)}
+                  >
+                    <X size={12} />
+                  </button>
+                </span>
+              )}
+            </div>
           );
         })}
       </div>
@@ -1155,28 +1155,28 @@ export const MeetingsSettings: React.FC = () => {
             {t("meetings.list.title")}
           </h2>
           <div className="flex items-center gap-2">
-          <button
-            type="button"
-            className="cursor-pointer text-mid-gray hover:text-text"
-            title={t("meetings.voices.title")}
-            aria-label={t("meetings.voices.title")}
-            onClick={() => setVoicesOpen(true)}
-          >
-            <AudioLines size={14} />
-          </button>
-          <details className="relative">
-            <summary
-              className="list-none cursor-pointer text-mid-gray hover:text-text"
-              title={t("meetings.list.info")}
-              aria-label={t("meetings.list.info")}
+            <button
+              type="button"
+              className="cursor-pointer text-mid-gray hover:text-text"
+              title={t("meetings.voices.title")}
+              aria-label={t("meetings.voices.title")}
+              onClick={() => setVoicesOpen(true)}
             >
-              <Info size={14} />
-            </summary>
-            <div className="absolute right-0 top-full mt-1 z-20 w-72 space-y-2 rounded-lg border border-mid-gray/25 bg-background p-3 text-xs text-mid-gray shadow-lg">
-              <p>{t("meetings.description")}</p>
-              <p>{t("meetings.howTo")}</p>
-            </div>
-          </details>
+              <AudioLines size={14} />
+            </button>
+            <details className="relative">
+              <summary
+                className="list-none cursor-pointer text-mid-gray hover:text-text"
+                title={t("meetings.list.info")}
+                aria-label={t("meetings.list.info")}
+              >
+                <Info size={14} />
+              </summary>
+              <div className="absolute right-0 top-full mt-1 z-20 w-72 space-y-2 rounded-lg border border-mid-gray/25 bg-background p-3 text-xs text-mid-gray shadow-lg">
+                <p>{t("meetings.description")}</p>
+                <p>{t("meetings.howTo")}</p>
+              </div>
+            </details>
           </div>
         </div>
 

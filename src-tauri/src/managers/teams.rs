@@ -206,7 +206,9 @@ pub fn clean_title(window_name: &str) -> String {
     ];
     let visible: String = window_name
         .chars()
-        .filter(|c| !c.is_control() && !matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'))
+        .filter(|c| {
+            !c.is_control() && !matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}')
+        })
         .collect();
     let title = visible
         .split(" | ")
@@ -336,8 +338,8 @@ pub fn start(app: &tauri::AppHandle) {
 #[cfg(windows)]
 mod watch {
     use super::{
-        advance_session, call_offer, clean_title, parse_muted, state, CallEvent, CallOffer, CallTracker,
-        Session, SessionStep, CALL_ACTIVE,
+        advance_session, call_offer, clean_title, parse_muted, state, CallEvent, CallOffer,
+        CallTracker, Session, SessionStep, CALL_ACTIVE,
     };
     use crate::commands::meeting::{write_pending_meeting, PendingMeeting};
     use crate::managers::audio::AudioRecordingManager;
@@ -676,8 +678,14 @@ mod tests {
             "Ventas | Red"
         );
         assert_eq!(clean_title("Microsoft Teams"), "");
-        assert_eq!(clean_title("\u{200e}Uno a uno | Microsoft Teams"), "Uno a uno");
-        assert_eq!(clean_title(&"x".repeat(200)).chars().count(), MAX_TITLE_CHARS);
+        assert_eq!(
+            clean_title("\u{200e}Uno a uno | Microsoft Teams"),
+            "Uno a uno"
+        );
+        assert_eq!(
+            clean_title(&"x".repeat(200)).chars().count(),
+            MAX_TITLE_CHARS
+        );
     }
 
     fn secs(n: u64) -> Duration {
@@ -694,10 +702,7 @@ mod tests {
         );
         assert!(tracker.observe(None, t0 + secs(2)).is_empty());
         assert!(tracker.observe(None, t0 + secs(21)).is_empty());
-        assert_eq!(
-            tracker.observe(None, t0 + secs(22)),
-            vec![CallEvent::Ended]
-        );
+        assert_eq!(tracker.observe(None, t0 + secs(22)), vec![CallEvent::Ended]);
         assert!(!tracker.is_active());
         assert!(tracker.observe(None, t0 + secs(60)).is_empty());
     }

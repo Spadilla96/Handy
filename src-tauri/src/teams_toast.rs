@@ -93,10 +93,7 @@ fn escape(text: &str) -> String {
 fn show(app: &AppHandle, title: &str) -> windows::core::Result<ToastNotification> {
     let icon = app
         .path()
-        .resolve(
-            "resources/handy.png",
-            tauri::path::BaseDirectory::Resource,
-        )
+        .resolve("resources/handy.png", tauri::path::BaseDirectory::Resource)
         .ok();
     if let Err(e) = register_app_id(icon.as_deref()) {
         warn!("Could not register Handy for notifications: {e}");
