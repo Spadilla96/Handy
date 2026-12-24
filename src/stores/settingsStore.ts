@@ -168,6 +168,8 @@ const settingUpdaters: {
     commands.setPostProcessSelectedPrompt(value as string),
   teams_mic_sync: (value) =>
     commands.changeTeamsMicSyncSetting(value as boolean),
+  teams_call_notice: (value) =>
+    commands.changeTeamsCallNoticeSetting(value as boolean),
   mute_while_recording: (value) =>
     commands.changeMuteWhileRecordingSetting(value as boolean),
   append_trailing_space: (value) =>

@@ -2,6 +2,7 @@ import React, { useState } from "react";
 import { Loader2, Users } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { useMeetingStore } from "../../../stores/meetingStore";
+import { MeetingTitleDialog } from "./MeetingTitleDialog";
 
 /** Square icon button, same look as the Meetings detail header actions. */
 export const IconButton: React.FC<{
@@ -30,8 +31,10 @@ export const IconButton: React.FC<{
 /** Turns an entry's recording into a speaker-labeled meeting, or opens it. */
 export const MeetingButton: React.FC<{
   historyId: number;
+  /** Whether the user already titled the entry (the meeting inherits it). */
+  titled: boolean;
   disabled?: boolean;
-}> = ({ historyId, disabled }) => {
+}> = ({ historyId, titled, disabled }) => {
   const { t } = useTranslation();
   const meetingId = useMeetingStore(
     (state) => state.meetingByHistory[historyId],
@@ -44,6 +47,7 @@ export const MeetingButton: React.FC<{
   const downloadModels = useMeetingStore((state) => state.downloadModels);
   const refreshModels = useMeetingStore((state) => state.refreshModels);
   const [downloading, setDownloading] = useState(false);
+  const [askingTitle, setAskingTitle] = useState(false);
 
   if (job?.history_id === historyId || downloading) {
     const percent = downloading
@@ -92,20 +96,33 @@ export const MeetingButton: React.FC<{
       setDownloading(false);
       if (!ok) return;
     }
-    await diarize(historyId);
+    // Asked up front: once processing starts it is easily forgotten.
+    if (titled) await diarize(historyId);
+    else setAskingTitle(true);
   };
 
   return (
-    <IconButton
-      onClick={start}
-      disabled={disabled || job !== null}
-      title={
-        job !== null
-          ? t("settings.history.meetingBusy")
-          : t("settings.history.markMeeting")
-      }
-    >
-      <Users width={15} height={15} />
-    </IconButton>
+    <>
+      <IconButton
+        onClick={start}
+        disabled={disabled || job !== null}
+        title={
+          job !== null
+            ? t("settings.history.meetingBusy")
+            : t("settings.history.markMeeting")
+        }
+      >
+        <Users width={15} height={15} />
+      </IconButton>
+      {askingTitle && (
+        <MeetingTitleDialog
+          onClose={() => setAskingTitle(false)}
+          onProcess={(title) => {
+            setAskingTitle(false);
+            void diarize(historyId, title ? { name: title } : undefined);
+          }}
+        />
+      )}
+    </>
   );
 };

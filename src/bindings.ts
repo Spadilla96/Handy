@@ -789,6 +789,14 @@ async setMicEnabled(enabled: boolean) : Promise<Result<null, string>> {
     else return { status: "error", error: e  as any };
 }
 },
+async changeTeamsCallNoticeSetting(enabled: boolean) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("change_teams_call_notice_setting", { enabled }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async changeTeamsMicSyncSetting(enabled: boolean) : Promise<Result<null, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("change_teams_mic_sync_setting", { enabled }) };
@@ -878,6 +886,22 @@ async getMeetingAudioPath(id: number) : Promise<Result<string, string>> {
 async exportMeetingMarkdown(id: number) : Promise<Result<string, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("export_meeting_markdown", { id }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async exportMeetingPrompt(id: number) : Promise<Result<string, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("export_meeting_prompt", { id }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async setMeetingClaudeExcluded(id: number, excluded: boolean) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("set_meeting_claude_excluded", { id, excluded }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -1060,6 +1084,14 @@ async getHistoryEntries(cursor: number | null, limit: number | null) : Promise<R
     else return { status: "error", error: e  as any };
 }
 },
+async renameHistoryEntry(id: number, title: string) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("rename_history_entry", { id, title }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async toggleHistoryEntrySaved(id: number) : Promise<Result<null, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("toggle_history_entry_saved", { id }) };
@@ -1228,7 +1260,7 @@ overlay_custom_anchor?: OverlayAnchor | null;
 /**
  * Show the Live overlay as the small pill instead of the text panel.
  */
-overlay_live_compact?: boolean; teams_mic_sync?: boolean }
+overlay_live_compact?: boolean; teams_mic_sync?: boolean; teams_call_notice?: boolean }
 export type AudioDevice = { index: string; name: string; is_default: boolean }
 export type AutoSubmitKey = "enter" | "ctrl_enter" | "cmd_enter"
 export type AvailableAccelerators = { transcribe: string[]; ort: string[]; gpu_devices: GpuDeviceOption[] }
@@ -1401,7 +1433,7 @@ export type TranscribeAcceleratorSetting = "auto" | "cpu" | "gpu"
 export type TypingTool = "auto" | "wtype" | "kwtype" | "dotool" | "ydotool" | "xdotool"
 export type Utterance = { speaker: number; start: number; end: number; text: string; provisional?: boolean }
 export type MeetingModelsStatus = { ready: boolean; downloading: boolean; downloaded: number; total: number }
-export type MeetingSummary = { id: number; started_at: number; ended_at: number; title: string; name: string; speaker_count: number; preview: string; source_history_id: number | null; keep_audio: boolean; audio_available: boolean; audio_expires_at: number | null }
+export type MeetingSummary = { id: number; started_at: number; ended_at: number; title: string; name: string; speaker_count: number; preview: string; source_history_id: number | null; keep_audio: boolean; audio_available: boolean; audio_expires_at: number | null; claude_excluded: boolean }
 export type PendingMeeting = { enabled: boolean; name: string }
 export type DiarizationJob = {
 /**
@@ -1412,6 +1444,10 @@ history_id: number | null;
  * Saved meeting being re-transcribed, if that's the job.
  */
 meeting_id: number | null;
+/**
+ * Title the meeting will get (empty = none yet).
+ */
+name: string;
 /**
  * 0.0..=1.0 of the recording processed.
  */
@@ -1439,7 +1475,7 @@ utterances: Utterance[] }
 export type MeetingSavedEvent = { history_id: number; meeting_id: number }
 export type MeetingUpdatedEvent = { meeting_id: number }
 export type DiarizeFailedEvent = { history_id: number | null; meeting_id: number | null; message: string; cancelled: boolean }
-export type Meeting = { id: number; started_at: number; ended_at: number; title: string; name: string; file_name: string; utterances: Utterance[]; speaker_names: Partial<{ [key in string]: string }>; keep_audio: boolean; audio_available: boolean; audio_expires_at: number | null }
+export type Meeting = { id: number; started_at: number; ended_at: number; title: string; name: string; file_name: string; utterances: Utterance[]; speaker_names: Partial<{ [key in string]: string }>; keep_audio: boolean; audio_available: boolean; audio_expires_at: number | null; claude_excluded: boolean }
 export type AudioSource = "microphone" | "system" | "microphone_and_system"
 export type MicState = { 
 /**

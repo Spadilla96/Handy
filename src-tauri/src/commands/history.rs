@@ -1,12 +1,13 @@
 use crate::actions::process_transcription_output;
 use crate::managers::{
-    history::{HistoryEntry, HistoryManager, PaginatedHistory},
+    history::{user_title, HistoryEntry, HistoryManager, PaginatedHistory},
+    meeting::MeetingManager,
     transcription::TranscriptionManager,
 };
 use serde::Serialize;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 /// Error returned when a re-transcription is requested while another runs.
 /// The frontend matches on this exact string.
@@ -72,6 +73,25 @@ pub async fn toggle_history_entry_saved(
         .toggle_saved_status(id)
         .await
         .map_err(|e| e.to_string())
+}
+
+/// Title an entry; empty goes back to its date. If it is being processed as a
+/// meeting right now, the meeting takes the new title.
+#[tauri::command]
+#[specta::specta]
+pub fn rename_history_entry(
+    app: AppHandle,
+    history_manager: State<'_, Arc<HistoryManager>>,
+    id: i64,
+    title: String,
+) -> Result<(), String> {
+    let entry = history_manager
+        .rename_entry(id, &title)
+        .map_err(|e| e.to_string())?;
+    if let Some(meetings) = app.try_state::<Arc<MeetingManager>>() {
+        meetings.job_entry_renamed(id, user_title(&entry.title).unwrap_or_default());
+    }
+    Ok(())
 }
 
 #[tauri::command]

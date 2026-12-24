@@ -62,7 +62,19 @@ struct TranscribeAction {
 /// Field name for structured output JSON schema
 const TRANSCRIPTION_FIELD: &str = "transcription";
 
-/// Strip invisible Unicode characters that some LLMs may insert
+/// The meeting flag of the recording that just ended (consumed), titled after
+/// the Teams call heard while recording if the user gave no title.
+fn take_pending_meeting_for(
+    app: &AppHandle,
+    teams_call: &crate::managers::teams::EndedRecording,
+) -> crate::commands::meeting::PendingMeeting {
+    let mut pending = crate::commands::meeting::take_pending_meeting(app);
+    if pending.enabled && pending.name.trim().is_empty() {
+        pending.name = teams_call.call_title.clone().unwrap_or_default();
+    }
+    pending
+}
+
 /// Kick off "process as meeting" for a recording that was flagged as a meeting
 /// while it was being recorded. Failures are reported through the same event
 /// the History button uses, and never block the direct transcription/paste.
@@ -95,6 +107,7 @@ fn start_pending_meeting(
     });
 }
 
+/// Strip invisible Unicode characters that some LLMs may insert
 fn strip_invisible_chars(s: &str) -> String {
     s.replace(['\u{200B}', '\u{200C}', '\u{200D}', '\u{FEFF}'], "")
 }
@@ -730,6 +743,7 @@ impl ShortcutAction for TranscribeAction {
         let binding_id = binding_id.to_string(); // Clone binding_id for the async task
         let post_process = self.post_process;
         let cancel_generation = rm.cancel_generation();
+        let teams_call = crate::managers::teams::take_ended_recording();
 
         tauri::async_runtime::spawn(async move {
             let _guard = FinishGuard(ah.clone(), Arc::clone(&tm));
@@ -857,7 +871,7 @@ impl ShortcutAction for TranscribeAction {
                             // Flagged as a meeting while recording? Always consume
                             // the flag so it never leaks into the next recording.
                             let pending_meeting =
-                                crate::commands::meeting::take_pending_meeting(&ah);
+                                take_pending_meeting_for(&ah, &teams_call);
                             if wav_saved {
                                 match hm.save_entry(
                                     file_name,
@@ -879,7 +893,9 @@ impl ShortcutAction for TranscribeAction {
                                 }
                             }
 
-                            if processed.final_text.is_empty() {
+                            // The user is in another window when a call ends:
+                            // never type a whole meeting into it.
+                            if processed.final_text.is_empty() || teams_call.from_notice {
                                 utils::hide_recording_overlay(&ah);
                                 set_tray_state(&ah, TrayIconState::Idle);
                             } else {
@@ -930,15 +946,27 @@ impl ShortcutAction for TranscribeAction {
                             // message is also in handy.log via the line above.
                             let _ = ah.emit("transcription-error", err.to_string());
                             // Save entry with empty text so user can retry
+                            let pending_meeting =
+                                take_pending_meeting_for(&ah, &teams_call);
                             if wav_saved {
-                                if let Err(save_err) = hm.save_entry(
+                                match hm.save_entry(
                                     file_name,
                                     String::new(),
                                     post_process,
                                     None,
                                     None,
                                 ) {
-                                    error!("Failed to save failed history entry: {}", save_err);
+                                    // Meetings are transcribed separately, so
+                                    // this one can still be processed.
+                                    Ok(entry) if pending_meeting.enabled => start_pending_meeting(
+                                        &ah,
+                                        entry,
+                                        pending_meeting.name,
+                                    ),
+                                    Ok(_) => {}
+                                    Err(save_err) => {
+                                        error!("Failed to save failed history entry: {}", save_err)
+                                    }
                                 }
                             }
                             utils::hide_recording_overlay(&ah);

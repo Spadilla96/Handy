@@ -86,6 +86,7 @@ fn native_windows_machine() -> Option<u16> {
 pub fn cancel_current_operation(app: &AppHandle) {
     info!("Initiating operation cancellation...");
     crate::commands::meeting::clear_pending_meeting(app);
+    let _ = crate::managers::teams::take_ended_recording();
 
     // Unregister the cancel shortcut asynchronously
     shortcut::unregister_cancel_shortcut(app);

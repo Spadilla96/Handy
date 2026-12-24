@@ -1,6 +1,8 @@
 use anyhow::{anyhow, Result};
 use chrono::{DateTime, Local, Utc};
 use log::{debug, error, info};
+use once_cell::sync::Lazy;
+use regex::Regex;
 use rusqlite::{params, Connection, OptionalExtension};
 use rusqlite_migration::{Migrations, M};
 use serde::{Deserialize, Serialize};
@@ -63,6 +65,20 @@ pub struct HistoryEntry {
     pub post_processed_text: Option<String>,
     pub post_process_prompt: Option<String>,
     pub post_process_requested: bool,
+}
+
+/// Titles Handy generates for recordings: "December  9, 2026 - 10:30AM" or
+/// "Recording <ts>". Same rule as `src/lib/utils/historyTitle.ts`.
+static GENERATED_TITLE: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r"^(?:[A-Za-z]+ +\d{1,2}, \d{4} - +\d{1,2}:\d{2}[AP]M|Recording \d+)$")
+        .expect("valid title pattern")
+});
+
+/// The title a person gave an entry (typed, or an imported file's name), or
+/// `None` when it only repeats the date.
+pub fn user_title(title: &str) -> Option<String> {
+    let title = title.trim();
+    (!title.is_empty() && !GENERATED_TITLE.is_match(title)).then(|| title.to_string())
 }
 
 pub struct HistoryManager {
@@ -353,6 +369,30 @@ impl HistoryManager {
         Ok(entry)
     }
 
+    /// Set an entry's title. An empty title goes back to the generated date.
+    pub fn rename_entry(&self, id: i64, title: &str) -> Result<HistoryEntry> {
+        let entry = self
+            .find_entry(id)?
+            .ok_or_else(|| anyhow!("History entry {} not found", id))?;
+        let title = match title.trim() {
+            "" => self.format_timestamp_title(entry.timestamp),
+            typed => typed.to_string(),
+        };
+        self.get_connection()?.execute(
+            "UPDATE transcription_history SET title = ?1 WHERE id = ?2",
+            params![title, id],
+        )?;
+        let entry = HistoryEntry { title, ..entry };
+        if let Err(e) = (HistoryUpdatePayload::Updated {
+            entry: entry.clone(),
+        })
+        .emit(&self.app_handle)
+        {
+            error!("Failed to emit history-updated event: {}", e);
+        }
+        Ok(entry)
+    }
+
     pub fn cleanup_old_entries(&self) -> Result<()> {
         let retention_period = crate::settings::get_recording_retention_period(&self.app_handle);
 
@@ -612,6 +652,11 @@ impl HistoryManager {
     }
 
     pub async fn get_entry_by_id(&self, id: i64) -> Result<Option<HistoryEntry>> {
+        self.find_entry(id)
+    }
+
+    /// [`Self::get_entry_by_id`] for callers outside async code.
+    pub fn find_entry(&self, id: i64) -> Result<Option<HistoryEntry>> {
         let conn = self.get_connection()?;
         let mut stmt = conn.prepare(
             "SELECT
@@ -723,6 +768,22 @@ mod tests {
             ],
         )
         .expect("insert history entry");
+    }
+
+    #[test]
+    fn user_title_ignores_generated_dates() {
+        assert_eq!(user_title("December  9, 2026 - 10:30AM"), None);
+        assert_eq!(user_title("December 24, 2026 -  9:05PM"), None);
+        assert_eq!(user_title("Recording 1760000000"), None);
+        assert_eq!(user_title("   "), None);
+        assert_eq!(
+            user_title("  Weekly con Japón ").as_deref(),
+            Some("Weekly con Japón")
+        );
+        assert_eq!(
+            user_title("Recording 5 clientes").as_deref(),
+            Some("Recording 5 clientes")
+        );
     }
 
     #[test]

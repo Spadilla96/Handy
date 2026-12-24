@@ -559,6 +559,10 @@ pub struct AppSettings {
     /// while recording (Windows only).
     #[serde(default)]
     pub teams_mic_sync: bool,
+    /// Offer to record a Microsoft Teams call as a meeting when it starts
+    /// (Windows only).
+    #[serde(default = "default_teams_call_notice")]
+    pub teams_call_notice: bool,
 }
 
 fn default_model() -> String {
@@ -682,6 +686,10 @@ fn default_app_language() -> String {
     tauri_plugin_os::locale()
         .map(|l| l.replace('_', "-"))
         .unwrap_or_else(|| "en".to_string())
+}
+
+fn default_teams_call_notice() -> bool {
+    true
 }
 
 fn default_show_tray_icon() -> bool {
@@ -1020,6 +1028,7 @@ pub fn get_default_settings() -> AppSettings {
         overlay_custom_anchor: None,
         overlay_live_compact: false,
         teams_mic_sync: false,
+        teams_call_notice: default_teams_call_notice(),
     }
 }
 

@@ -9,6 +9,8 @@ import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import {
+  Ban,
+  Check,
   Copy,
   Download,
   FileText,
@@ -34,6 +36,8 @@ import {
 import { MeetingJobProgress } from "./MeetingJobProgress";
 import { speakerColor } from "./speakerColors";
 import { Button } from "../../ui/Button";
+import { EditableTitle } from "../../ui/EditableTitle";
+import { ClaudeIcon } from "../../icons/ClaudeIcon";
 import {
   AudioPlayer,
   AudioPlayerGroup,
@@ -530,6 +534,30 @@ export const MeetingsSettings: React.FC = () => {
     }
   };
 
+  const copyForClaude = async () => {
+    if (!selected) return;
+    const res = await commands.exportMeetingPrompt(selected.id);
+    if (res.status === "error") {
+      setError(res.error);
+    } else if (await copyToClipboard(res.data)) {
+      setNotice(t("meetings.detail.copiedForClaude"));
+    }
+  };
+
+  const setClaudeExcluded = async (excluded: boolean) => {
+    setMenuOpen(false);
+    if (!selected) return;
+    const res = await commands.setMeetingClaudeExcluded(selected.id, excluded);
+    if (res.status === "error") setError(res.error);
+    openMeeting(selected.id);
+  };
+
+  const renameJob = async (title: string) => {
+    if (job?.history_id == null) return;
+    const res = await commands.renameHistoryEntry(job.history_id, title);
+    if (res.status === "error") setError(res.error);
+  };
+
   const copyRawMeeting = async () => {
     if (!selected) return;
     const res = await commands.getMeetingRawTranscript(selected.id);
@@ -692,6 +720,15 @@ export const MeetingsSettings: React.FC = () => {
                     {t("meetings.detail.copy")}
                   </span>
                 </Button>
+                <button
+                  type="button"
+                  aria-label={t("meetings.detail.copyForClaude")}
+                  title={t("meetings.detail.copyForClaude")}
+                  className="size-8 inline-flex items-center justify-center rounded-md border border-mid-gray/20 text-text/70 hover:bg-mid-gray/15 hover:text-[#d97757] cursor-pointer transition-colors"
+                  onClick={copyForClaude}
+                >
+                  <ClaudeIcon size={15} />
+                </button>
                 <Button
                   variant="secondary"
                   size="sm"
@@ -817,6 +854,24 @@ export const MeetingsSettings: React.FC = () => {
                           <div className="my-1 border-t border-mid-gray/15" />
                         </>
                       )}
+                      <button
+                        type="button"
+                        role="menuitemcheckbox"
+                        aria-checked={selected.claude_excluded}
+                        title={t("meetings.detail.claudeExcludeHint")}
+                        className="w-full flex items-center gap-2 px-3 py-2 text-sm hover:bg-mid-gray/15 cursor-pointer"
+                        onClick={() =>
+                          void setClaudeExcluded(!selected.claude_excluded)
+                        }
+                      >
+                        {selected.claude_excluded ? (
+                          <Check size={14} />
+                        ) : (
+                          <Ban size={14} />
+                        )}
+                        {t("meetings.detail.claudeExclude")}
+                      </button>
+                      <div className="my-1 border-t border-mid-gray/15" />
                       {selected.audio_available && (
                         <button
                           type="button"
@@ -985,9 +1040,17 @@ export const MeetingsSettings: React.FC = () => {
   ) : watchingJob && job ? (
     <div className="flex-1 min-w-0 min-h-0 flex flex-col rounded-xl border border-mid-gray/20 overflow-hidden">
       <div className="shrink-0 px-5 pt-4 pb-3">
-        <h2 className="text-xl font-semibold truncate">
+        <p className="text-[11px] text-mid-gray">
           {t("meetings.detail.processingTitle")}
-        </h2>
+        </p>
+        <EditableTitle
+          key={job.history_id}
+          value={job.name}
+          fallback={t("meetings.detail.namePlaceholder")}
+          placeholder={t("meetings.detail.namePlaceholder")}
+          hint={t("meetings.detail.rename")}
+          onSave={renameJob}
+        />
       </div>
       <div className="flex-1 min-h-0 overflow-y-auto px-5 pb-4">
         <MeetingJobProgress job={job} />

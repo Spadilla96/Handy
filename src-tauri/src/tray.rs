@@ -59,6 +59,8 @@ struct MenuInputs {
     /// The user minimized the recording overlay; offer to show it again.
     overlay_minimized: bool,
     warning: bool,
+    /// Title of a Teams call that can be recorded (may be empty).
+    call_offer: Option<String>,
     model_loaded: bool,
     selected_model: String,
     /// `(id, name)` of downloaded models, sorted by name.
@@ -450,6 +452,9 @@ fn compute_desired(app: &AppHandle, icon_state: TrayIconState, frame: usize) -> 
     let theme = get_current_theme(app);
     let warning = crate::secure_input::tray_warning_active(app);
     let model_loaded = app.state::<Arc<TranscriptionManager>>().is_model_loaded();
+    // A Teams call waiting to be recorded gets the same badge as a warning.
+    let call = crate::managers::teams::call_offer();
+    let badge = warning || call.as_ref().is_some_and(|c| !c.ignored);
 
     let mut downloaded_models: Vec<(String, String)> = app
         .state::<Arc<ModelManager>>()
@@ -461,11 +466,12 @@ fn compute_desired(app: &AppHandle, icon_state: TrayIconState, frame: usize) -> 
     downloaded_models.sort_by(|a, b| a.1.cmp(&b.1));
 
     TrayDesired {
-        icon_path: get_icon_path(theme, icon_state, warning, frame),
+        icon_path: get_icon_path(theme, icon_state, badge, frame),
         menu: MenuInputs {
             busy: icon_state.is_busy(),
             overlay_minimized: crate::overlay::is_overlay_minimized(),
             warning,
+            call_offer: call.map(|c| c.title).filter(|_| !icon_state.is_busy()),
             model_loaded,
             selected_model: settings.selected_model,
             downloaded_models,
@@ -733,6 +739,22 @@ fn build_menu(app: &AppHandle, inputs: &MenuInputs) -> tauri::Result<(Menu<tauri
     // Both layouts start with [version, separator, ...]; slot the warning in
     // right below the version line so it's the first actionable thing seen.
     let mut tooltip = version_label;
+    if let Some(title) = &inputs.call_offer {
+        let label = if strings.record_call_menu.is_empty() {
+            get_tray_translations(Some("en".to_string())).record_call_menu
+        } else {
+            strings.record_call_menu.clone()
+        };
+        // A lone "&" would be read as a menu shortcut.
+        let label = match title.as_str() {
+            "" => label,
+            title => format!("{label}: {}", title.replace('&', "&&")),
+        };
+        let record_call_i = MenuItem::with_id(app, "record_call", &label, true, None::<&str>)?;
+        menu.insert(&record_call_i, 2)?;
+        menu.insert(&separator()?, 3)?;
+        tooltip = format!("{tooltip} — {label}");
+    }
     if let Some(warning_item) = secure_input_warning {
         menu.insert(&warning_item, 2)?;
         menu.insert(&separator()?, 3)?;
@@ -838,6 +860,7 @@ mod tests {
             busy,
             overlay_minimized: false,
             warning: false,
+            call_offer: None,
             model_loaded: true,
             selected_model: "small".to_string(),
             downloaded_models: vec![("small".to_string(), "Small".to_string())],

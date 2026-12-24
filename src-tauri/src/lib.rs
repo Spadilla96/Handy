@@ -20,6 +20,8 @@ mod secure_input;
 mod settings;
 mod shortcut;
 mod signal_handle;
+#[cfg(windows)]
+mod teams_toast;
 mod transcription_coordinator;
 mod tray;
 mod tray_i18n;
@@ -221,13 +223,16 @@ fn initialize_core_logic(app_handle: &AppHandle) {
         Ok(meeting_manager) => {
             let meeting_manager = Arc::new(meeting_manager);
             meeting_manager.start_audio_cleanup();
+            if let Err(e) = meeting_manager.backfill_raw_text() {
+                log::warn!("Could not keep the original text of past meetings: {e:#}");
+            }
             app_handle.manage(meeting_manager);
         }
         Err(e) => log::error!("Failed to initialize meeting manager: {e:#}"),
     }
     app_handle.manage(commands::meeting::PendingMeetingState::default());
     app_handle.manage(tray::TrayState::new());
-    // Follows the Teams call mute button while recording (opt-in setting).
+    // Follows Teams calls: mute sync while recording and the call notice.
     managers::teams::start(app_handle);
 
     // Note: Shortcuts are NOT initialized here.
@@ -323,6 +328,9 @@ fn initialize_core_logic(app_handle: &AppHandle) {
                     Ok(()) => log::info!("Model unloaded via tray."),
                     Err(e) => log::error!("Failed to unload model via tray: {}", e),
                 }
+            }
+            "record_call" => {
+                managers::teams::start_call_recording(app);
             }
             "show_overlay" => {
                 utils::restore_overlay(app);
@@ -763,6 +771,7 @@ pub fn run(cli_args: CliArgs) {
             commands::audio::set_mic_enabled,
             commands::audio::get_mic_state,
             commands::audio::change_teams_mic_sync_setting,
+            commands::audio::change_teams_call_notice_setting,
             commands::meeting::get_meeting_models_status,
             commands::meeting::download_meeting_models,
             commands::meeting::list_meetings,
@@ -775,6 +784,8 @@ pub fn run(cli_args: CliArgs) {
             commands::meeting::get_meeting_audio_path,
             commands::meeting::export_meeting_markdown,
             commands::meeting::get_meeting_raw_transcript,
+            commands::meeting::export_meeting_prompt,
+            commands::meeting::set_meeting_claude_excluded,
             commands::meeting::save_meeting_markdown,
             commands::meeting::diarize_history_entry,
             commands::meeting::diarize_history_entry_with_options,
@@ -803,6 +814,7 @@ pub fn run(cli_args: CliArgs) {
             commands::transcription::unload_model_manually,
             commands::history::get_history_entries,
             commands::history::toggle_history_entry_saved,
+            commands::history::rename_history_entry,
             commands::history::get_audio_file_path,
             commands::history::delete_history_entry,
             commands::history::retry_history_entry_transcription,

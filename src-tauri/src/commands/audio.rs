@@ -271,6 +271,15 @@ pub fn change_teams_mic_sync_setting(app: AppHandle, enabled: bool) -> Result<()
     Ok(())
 }
 
+#[tauri::command]
+#[specta::specta]
+pub fn change_teams_call_notice_setting(app: AppHandle, enabled: bool) -> Result<(), String> {
+    let mut settings = get_settings(&app);
+    settings.teams_call_notice = enabled;
+    write_settings(&app, settings);
+    Ok(())
+}
+
 #[derive(Serialize, Debug, Clone, Type)]
 pub struct MicState {
     /// The microphone is feeding the recording (not muted).

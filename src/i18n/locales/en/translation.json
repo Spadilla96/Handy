@@ -8,7 +8,11 @@
     "quit": "Quit",
     "cancel": "Cancel",
     "secureInputWarning": "⚠ Shortcuts blocked by Secure Input",
-    "showOverlay": "Show Recording Indicator"
+    "showOverlay": "Show Recording Indicator",
+    "callDetected": "Teams meeting",
+    "recordCall": "Record",
+    "ignoreCall": "Ignore",
+    "recordCallMenu": "Record meeting"
   },
   "sidebar": {
     "general": "General",
@@ -260,6 +264,10 @@
       "teamsMicSync": {
         "label": "Follow Teams mute",
         "description": "During a Teams call, mute and unmute Handy's microphone when you mute or unmute in Teams (only while recording)"
+      },
+      "teamsCallNotice": {
+        "label": "Teams meeting notice",
+        "description": "When you join a Teams call, show a notification to record it as a meeting. A recording started from the notice stops and is processed when the call ends"
       },
       "microphone": {
         "title": "Microphone",
@@ -541,7 +549,16 @@
       "more": "More",
       "deleteConfirm": "Confirm delete",
       "wordCount": "{{count}} words",
-      "polished": "Post-processed"
+      "polished": "Post-processed",
+      "rename": "Title this transcription",
+      "titlePlaceholder": "Add a title…",
+      "renameError": "Could not save the title.",
+      "meetingTitle": {
+        "title": "Title this meeting",
+        "placeholder": "E.g. Weekly sales review",
+        "process": "Process",
+        "skip": "Process without a title"
+      }
     },
     "debug": {
       "title": "Debug",
@@ -858,7 +875,11 @@
       "audioKept": "The recording will not be deleted automatically",
       "deleteAudio": "Delete recording",
       "confirmDeleteAudio": "Delete this meeting's recording? The transcript is kept.",
-      "audioDeleted": "Recording deleted — the transcript is kept"
+      "audioDeleted": "Recording deleted — the transcript is kept",
+      "copyForClaude": "Copy for Claude (prompt and both transcripts)",
+      "copiedForClaude": "Copied: paste it into Claude",
+      "claudeExclude": "Don't send to Claude",
+      "claudeExcludeHint": "Leaves this meeting out of Claude's automatic daily review"
     },
     "errors": {
       "modelsMissing": "Download the meeting models first (Handy → Meetings).",

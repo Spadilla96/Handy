@@ -8,7 +8,11 @@
     "quit": "Salir",
     "cancel": "Cancelar",
     "secureInputWarning": "⚠ Atajos bloqueados por Secure Input",
-    "showOverlay": "Mostrar indicador de grabación"
+    "showOverlay": "Mostrar indicador de grabación",
+    "callDetected": "Reunión de Teams",
+    "recordCall": "Grabar",
+    "ignoreCall": "Ignorar",
+    "recordCallMenu": "Grabar reunión"
   },
   "sidebar": {
     "general": "General",
@@ -260,6 +264,10 @@
       "teamsMicSync": {
         "label": "Seguir el silencio de Teams",
         "description": "Durante una llamada de Teams, silencia y reactiva el micrófono de Handy cuando lo haces en Teams (solo mientras graba)"
+      },
+      "teamsCallNotice": {
+        "label": "Aviso de reunión de Teams",
+        "description": "Cuando entras a una llamada de Teams, muestra una notificación para grabarla como reunión. Lo que inicias desde el aviso se detiene y se procesa al terminar la llamada"
       },
       "microphone": {
         "title": "Micrófono",
@@ -541,7 +549,16 @@
       "more": "Más",
       "deleteConfirm": "Confirmar eliminación",
       "wordCount": "{{count}} palabras",
-      "polished": "Post-procesado"
+      "polished": "Post-procesado",
+      "rename": "Titular esta transcripción",
+      "titlePlaceholder": "Añadir un título…",
+      "renameError": "No se pudo guardar el título.",
+      "meetingTitle": {
+        "title": "Título de la reunión",
+        "placeholder": "Ej. Seguimiento semanal de ventas",
+        "process": "Procesar",
+        "skip": "Procesar sin título"
+      }
     },
     "debug": {
       "title": "Depuración",
@@ -858,7 +875,11 @@
       "audioKept": "La grabación no se eliminará automáticamente",
       "deleteAudio": "Eliminar grabación",
       "confirmDeleteAudio": "¿Eliminar la grabación de esta reunión? La transcripción se conserva.",
-      "audioDeleted": "Grabación eliminada — la transcripción se conserva"
+      "audioDeleted": "Grabación eliminada — la transcripción se conserva",
+      "copyForClaude": "Copiar para Claude (instrucción y ambas transcripciones)",
+      "copiedForClaude": "Copiado: pégalo en Claude",
+      "claudeExclude": "No enviar a Claude",
+      "claudeExcludeHint": "Deja esta reunión fuera de la revisión diaria automática de Claude"
     },
     "errors": {
       "modelsMissing": "Primero descarga los modelos de reuniones (Handy → Reuniones).",

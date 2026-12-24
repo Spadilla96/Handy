@@ -40,9 +40,11 @@ const jobErrorMessage = (error: string) =>
 const pendingJob = (
   historyId: number | null,
   meetingId: number | null,
+  name = "",
 ): DiarizationJob => ({
   history_id: historyId,
   meeting_id: meetingId,
+  name,
   progress: 0,
   backend: null,
   stage: "diarizing",
@@ -180,7 +182,7 @@ export const useMeetingStore = create<MeetingStore>()((set, get) => ({
       return;
     }
     // Shown right away; the backend's progress events take over from here.
-    set({ job: pendingJob(historyId, null) });
+    set({ job: pendingJob(historyId, null, options?.name) });
     const res = options
       ? await commands.diarizeHistoryEntryWithOptions(
           historyId,

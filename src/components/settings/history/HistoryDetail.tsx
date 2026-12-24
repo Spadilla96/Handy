@@ -13,11 +13,11 @@ import { listen } from "@tauri-apps/api/event";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { commands, type HistoryEntry, type ModelInfo } from "@/bindings";
-import { formatDateTime } from "@/utils/dateFormat";
 import { useMeetingStore } from "../../../stores/meetingStore";
 import { useImportStore } from "../../../stores/importStore";
 import { importedTitle } from "@/lib/utils/historyTitle";
 import { AudioPlayer } from "../../ui/AudioPlayer";
+import { EditableTitle } from "../../ui/EditableTitle";
 import { MeetingJobProgress } from "../meetings/MeetingJobProgress";
 import { IconButton, MeetingButton } from "./HistoryActions";
 
@@ -174,6 +174,14 @@ export const HistoryDetail: React.FC<HistoryDetailProps> = ({
     }
   };
 
+  const handleRename = async (title: string) => {
+    const res = await commands.renameHistoryEntry(entry.id, title);
+    if (res.status === "error") {
+      console.error("Failed to rename entry:", res.error);
+      toast.error(t("settings.history.renameError"));
+    }
+  };
+
   const handleDelete = async () => {
     try {
       await onDelete(entry.id);
@@ -205,16 +213,16 @@ export const HistoryDetail: React.FC<HistoryDetailProps> = ({
     <div className="flex-1 min-w-0 min-h-0 flex flex-col rounded-xl border border-mid-gray/20 overflow-hidden">
       <div className="shrink-0 space-y-2 px-5 pt-4 pb-3">
         <div className="flex items-start justify-between gap-3">
-          <div className="min-w-0">
-            <h2
-              className={`text-xl font-semibold truncate ${fileTitle ? "" : "capitalize"}`}
-              title={
-                fileTitle ??
-                formatDateTime(String(entry.timestamp), i18n.language)
-              }
-            >
-              {fileTitle ?? longDate}
-            </h2>
+          <div className="flex-1 min-w-0">
+            <EditableTitle
+              key={entry.id}
+              value={fileTitle ?? ""}
+              fallback={longDate}
+              fallbackClassName="capitalize"
+              placeholder={t("settings.history.titlePlaceholder")}
+              hint={t("settings.history.rename")}
+              onSave={handleRename}
+            />
             <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-mid-gray">
               {fileTitle && (
                 <>
@@ -267,7 +275,12 @@ export const HistoryDetail: React.FC<HistoryDetailProps> = ({
                 fill={entry.saved ? "currentColor" : "none"}
               />
             </IconButton>
-            <MeetingButton historyId={entry.id} disabled={busy} />
+            <MeetingButton
+              key={entry.id}
+              historyId={entry.id}
+              titled={fileTitle !== null}
+              disabled={busy}
+            />
             <IconButton
               onClick={() => setMenuOpen((v) => !v)}
               title={t("settings.history.more")}

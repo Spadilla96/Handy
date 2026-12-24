@@ -15,6 +15,7 @@ import { AudioFeedback } from "../AudioFeedback";
 import { useSettings } from "../../../hooks/useSettings";
 import { VolumeSlider } from "../VolumeSlider";
 import { MuteWhileRecording } from "../MuteWhileRecording";
+import { TeamsCallNotice } from "../TeamsCallNotice";
 import { TeamsMicSync } from "../TeamsMicSync";
 import { ModelSettingsCard } from "./ModelSettingsCard";
 
@@ -51,6 +52,9 @@ export const GeneralSettings: React.FC = () => {
         )}
         {isWindows && usesMicrophone && (
           <TeamsMicSync descriptionMode="tooltip" grouped={true} />
+        )}
+        {isWindows && (
+          <TeamsCallNotice descriptionMode="tooltip" grouped={true} />
         )}
         {/* Muting the output would silence the captured system audio. */}
         {!usesSystemAudio && (

@@ -102,24 +102,41 @@ pub fn save_meeting_markdown(app: AppHandle, id: i64) -> Result<String, String> 
         .map_err(err_string)
 }
 
-/// The original (non-diarized) transcription of a meeting, kept in the history
-/// entry it was created from.
+/// The original (non-diarized) transcription of a meeting.
 #[tauri::command]
 #[specta::specta]
 pub async fn get_meeting_raw_transcript(app: AppHandle, id: i64) -> Result<String, String> {
     let m = manager(&app);
-    let source = tokio::task::spawn_blocking(move || m.source_history_id_for(id))
+    tokio::task::spawn_blocking(move || m.raw_transcript(id))
         .await
         .map_err(|e| e.to_string())?
         .map_err(err_string)?
-        .ok_or_else(|| "no-source".to_string())?;
-    let history = app.state::<Arc<HistoryManager>>().inner().clone();
-    history
-        .get_entry_by_id(source)
-        .await
-        .map_err(err_string)?
-        .map(|e| e.transcription_text)
         .ok_or_else(|| "no-source".to_string())
+}
+
+/// A message to paste into Claude: ingest this meeting, with both the
+/// speaker-labeled and the original transcription.
+#[tauri::command]
+#[specta::specta]
+pub async fn export_meeting_prompt(app: AppHandle, id: i64) -> Result<String, String> {
+    let m = manager(&app);
+    tokio::task::spawn_blocking(move || m.claude_prompt(id))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(err_string)
+}
+
+/// Leave a meeting out of (or back into) the daily ingestion by Claude.
+#[tauri::command]
+#[specta::specta]
+pub fn set_meeting_claude_excluded(
+    app: AppHandle,
+    id: i64,
+    excluded: bool,
+) -> Result<(), String> {
+    manager(&app)
+        .set_claude_excluded(id, excluded)
+        .map_err(err_string)
 }
 
 /// Start turning a history entry's recording into a meeting. Returns once the
@@ -210,6 +227,14 @@ pub fn write_pending_meeting(app: &AppHandle, value: PendingMeeting) {
     let _ = app.emit("pending-meeting-changed", value);
 }
 
+pub fn current_pending_meeting(app: &AppHandle) -> PendingMeeting {
+    app.state::<PendingMeetingState>()
+        .0
+        .lock()
+        .unwrap()
+        .clone()
+}
+
 /// Read and clear the flag (used when a recording ends).
 pub fn take_pending_meeting(app: &AppHandle) -> PendingMeeting {
     let taken = std::mem::take(&mut *app.state::<PendingMeetingState>().0.lock().unwrap());
@@ -238,9 +263,7 @@ pub fn set_pending_meeting(app: AppHandle, enabled: bool, name: String) {
 #[tauri::command]
 #[specta::specta]
 pub fn get_pending_meeting(app: AppHandle) -> PendingMeeting {
-    let state = app.state::<PendingMeetingState>();
-    let value = state.0.lock().unwrap().clone();
-    value
+    current_pending_meeting(&app)
 }
 
 #[tauri::command]

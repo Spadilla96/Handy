@@ -676,6 +676,9 @@ fn run_effect(app: &AppHandle, state: &mut CoordinatorState, effect: Effect) {
         } => {
             let started = start(app, &binding_id, &hotkey_string);
             state.on_start_result(&binding_id, started);
+            if !started {
+                crate::managers::teams::recording_start_failed(app);
+            }
         }
         Effect::Stop {
             binding_id,
