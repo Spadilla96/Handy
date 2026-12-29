@@ -227,7 +227,8 @@ fn initialize_core_logic(app_handle: &AppHandle) {
             if let Err(e) = meeting_manager.backfill_raw_text() {
                 log::warn!("Could not keep the original text of past meetings: {e:#}");
             }
-            app_handle.manage(meeting_manager);
+            app_handle.manage(meeting_manager.clone());
+            meeting_manager.start_queue();
         }
         Err(e) => log::error!("Failed to initialize meeting manager: {e:#}"),
     }
@@ -795,7 +796,8 @@ pub fn run(cli_args: CliArgs) {
             commands::meeting::diarize_history_entry,
             commands::meeting::diarize_history_entry_with_options,
             commands::meeting::retranscribe_meeting,
-            commands::meeting::cancel_meeting_diarization,
+            commands::meeting::cancel_transcription_job,
+            commands::meeting::get_transcription_queue,
             commands::meeting::get_diarization_job,
             commands::meeting::set_pending_meeting,
             commands::meeting::get_pending_meeting,

@@ -518,7 +518,6 @@
       "deleteError": "Failed to delete entry. Please try again.",
       "retranscribe": "Re-transcribe",
       "retranscribeError": "Failed to re-transcribe. Please try again.",
-      "retranscribeBusy": "Another re-transcription is already running. Wait for it to finish.",
       "retranscribeWithOptions": "Re-transcribe with options…",
       "retranscribeModel": "Model for this run",
       "retranscribeModelCurrent": "Current model",
@@ -534,7 +533,8 @@
       "markMeeting": "Process as a meeting (separate speakers)",
       "viewMeeting": "View meeting",
       "meetingProcessing": "Processing as a meeting… {{percent}}%. Click to cancel.",
-      "meetingBusy": "Another recording is being processed as a meeting",
+      "meetingQueued": "Waiting to be processed as a meeting. Click to remove it from the queue.",
+      "queued": "In queue",
       "meetingStageDiarizing": "Identifying speakers…",
       "meetingDownloadConfirm": "Processing meetings needs Cohere Transcribe 2 (about 2.4 GB, unless you already have it) and Nemotron 3 Diarization (about 107 MB). Download them now?",
       "search": "Search transcriptions…",
@@ -882,10 +882,28 @@
       "claudeExcludeHint": "Leaves this meeting out of Claude's automatic daily review"
     },
     "errors": {
+      "alreadyQueued": "This recording is already in the queue.",
+      "interrupted": "This job was interrupted several times, so it was removed from the queue.",
       "modelsMissing": "Download the meeting models first (Handy → Meetings).",
       "noAudio": "This meeting's recording was deleted, so it can't be re-transcribed."
     },
     "howTo": "Record as usual (tip: set the audio source to Microphone + system for calls). Then, in History, click the people icon on that recording to process it as a meeting.",
+    "queue": {
+      "title": "In queue ({{total}})",
+      "added": "Added to the queue",
+      "remove": "Remove from the queue",
+      "stop": "Stop",
+      "transcribing": "Transcribing: {{title}}",
+      "kind": {
+        "text": "text only",
+        "retranscribe_meeting": "again"
+      },
+      "waiting": {
+        "meeting": "Will become a meeting. In queue (no. {{position}})",
+        "text": "Will be transcribed again. In queue (no. {{position}})",
+        "retranscribe_meeting": "Will be transcribed again. In queue (no. {{position}})"
+      }
+    },
     "diarize": {
       "running": "Processing a meeting… {{percent}}%",
       "cancel": "Cancel",

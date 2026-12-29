@@ -36,6 +36,7 @@ import {
   type Utterance,
 } from "@/bindings";
 import { MeetingJobProgress } from "./MeetingJobProgress";
+import { MeetingQueue, QueuedNotice } from "./MeetingQueue";
 import { VoicesDialog } from "./VoicesDialog";
 import { speakerColor } from "./speakerColors";
 import { Button } from "../../ui/Button";
@@ -419,6 +420,7 @@ export const MeetingsSettings: React.FC = () => {
   const models = useMeetingStore((state) => state.models);
   const meetings = useMeetingStore((state) => state.meetings);
   const job = useMeetingStore((state) => state.job);
+  const queue = useMeetingStore((state) => state.queue);
   const openRequest = useMeetingStore((state) => state.openRequest);
   const consumeOpenRequest = useMeetingStore(
     (state) => state.consumeOpenRequest,
@@ -476,9 +478,10 @@ export const MeetingsSettings: React.FC = () => {
     } else setError(res.error);
   }, []);
 
-  // The watched job finished and produced a meeting: open it.
+  // The watched job finished and produced a meeting: open it. The next one
+  // in the queue may already be running.
   useEffect(() => {
-    if (!watching || job) return;
+    if (!watching || job?.history_id === watching.historyId) return;
     const id = meetingByHistory[watching.historyId];
     if (id !== undefined && id !== watching.previous) openMeeting(id);
   }, [watching, job, meetingByHistory, openMeeting]);
@@ -505,6 +508,11 @@ export const MeetingsSettings: React.FC = () => {
   const jobCardActive =
     !!job &&
     (job.meeting_id !== null ? selected?.id === job.meeting_id : watchingJob);
+
+  // The open meeting is being redone, or will be.
+  const selectedJob = selected
+    ? queue.find((item) => item.meeting_id === selected.id)
+    : undefined;
 
   useEffect(() => {
     refreshList();
@@ -862,7 +870,7 @@ export const MeetingsSettings: React.FC = () => {
                         <>
                           <button
                             type="button"
-                            disabled={job !== null}
+                            disabled={selectedJob !== undefined}
                             className="w-full flex items-center gap-2 px-3 py-2 text-sm hover:bg-mid-gray/15 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                             onClick={() => void startRetranscribe()}
                           >
@@ -871,7 +879,7 @@ export const MeetingsSettings: React.FC = () => {
                           </button>
                           <button
                             type="button"
-                            disabled={job !== null}
+                            disabled={selectedJob !== undefined}
                             className="w-full flex items-center gap-2 px-3 py-2 text-sm hover:bg-mid-gray/15 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                             onClick={() => setShowOptions((v) => !v)}
                           >
@@ -921,7 +929,7 @@ export const MeetingsSettings: React.FC = () => {
                               </label>
                               <button
                                 type="button"
-                                disabled={job !== null}
+                                disabled={selectedJob !== undefined}
                                 onClick={() =>
                                   void startRetranscribe({
                                     model: optModel || undefined,
@@ -1110,6 +1118,9 @@ export const MeetingsSettings: React.FC = () => {
             onTouchMove={markUserScroll}
             onPointerDown={markUserScroll}
           >
+            {selectedJob && !selectedJob.running && (
+              <QueuedNotice item={selectedJob} />
+            )}
             {job?.meeting_id === selected.id ? (
               <MeetingJobProgress job={job} />
             ) : (
@@ -1224,13 +1235,16 @@ export const MeetingsSettings: React.FC = () => {
               className="size-7 shrink-0 inline-flex items-center justify-center rounded-md hover:bg-mid-gray/20 cursor-pointer"
               onClick={(e) => {
                 e.stopPropagation();
-                void cancelJob();
+                const running = queue.find((item) => item.running);
+                if (running) void cancelJob(running.id);
               }}
             >
               <X size={14} />
             </button>
           </div>
         )}
+
+        <MeetingQueue />
 
         {models && !models.ready && (
           <div className="shrink-0 rounded-lg border border-mid-gray/20 p-3 space-y-2">

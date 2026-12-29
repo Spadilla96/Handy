@@ -9,6 +9,7 @@ import {
   type MeetingSavedEvent,
   type MeetingSummary,
   type MeetingUpdatedEvent,
+  type QueueItem,
 } from "@/bindings";
 import i18n from "@/i18n";
 
@@ -30,35 +31,21 @@ export interface MeetingRetranscribeOptions {
 const jobErrorMessage = (error: string) =>
   error === "models-missing"
     ? i18n.t("meetings.errors.modelsMissing")
-    : error === "retranscribe_busy"
-      ? i18n.t("settings.history.retranscribeBusy")
-      : error === "no-audio"
-        ? i18n.t("meetings.errors.noAudio")
-        : i18n.t("meetings.diarize.failed", { error });
-
-/** What the UI shows right away, before the backend's first progress event. */
-const pendingJob = (
-  historyId: number | null,
-  meetingId: number | null,
-  name = "",
-): DiarizationJob => ({
-  history_id: historyId,
-  meeting_id: meetingId,
-  name,
-  progress: 0,
-  backend: null,
-  stage: "diarizing",
-  done: 0,
-  total: 0,
-  elapsed_ms: 0,
-  remaining_ms: null,
-  utterances: [],
-});
+    : error === "already-queued"
+      ? i18n.t("meetings.errors.alreadyQueued")
+      : error === "interrupted"
+        ? i18n.t("meetings.errors.interrupted")
+        : error === "no-audio"
+          ? i18n.t("meetings.errors.noAudio")
+          : i18n.t("meetings.diarize.failed", { error });
 
 interface MeetingStore {
   initialized: boolean;
   models: MeetingModelsStatus | null;
+  /** Progress of the meeting being processed. */
   job: DiarizationJob | null;
+  /** Every job in order, the running one first. */
+  queue: QueueItem[];
   meetings: MeetingSummary[];
   /** History entry id -> id of the meeting created from it. */
   meetingByHistory: Record<number, number>;
@@ -78,7 +65,10 @@ interface MeetingStore {
     meetingId: number,
     options?: MeetingRetranscribeOptions,
   ) => Promise<void>;
-  cancel: () => Promise<void>;
+  /** After queueing a job: refresh the queue, and say so if it must wait. */
+  announceQueued: (isJob: (item: QueueItem) => boolean) => Promise<void>;
+  /** Stop a job or take it out of the queue. */
+  cancel: (jobId: number) => Promise<void>;
   showMeeting: (meetingId: number) => void;
   consumeOpenRequest: () => number | null;
 }
@@ -96,6 +86,7 @@ export const useMeetingStore = create<MeetingStore>()((set, get) => ({
   initialized: false,
   models: null,
   job: null,
+  queue: [],
   meetings: [],
   meetingByHistory: {},
   openRequest: null,
@@ -111,6 +102,9 @@ export const useMeetingStore = create<MeetingStore>()((set, get) => ({
     );
     listen<DiarizationJob>("meeting-diarize-progress", (event) =>
       set({ job: event.payload }),
+    );
+    listen<QueueItem[]>("transcription-queue-changed", (event) =>
+      set({ queue: event.payload }),
     );
     listen<MeetingSavedEvent>("meeting-saved", async (event) => {
       set({ job: null });
@@ -140,18 +134,26 @@ export const useMeetingStore = create<MeetingStore>()((set, get) => ({
     listen<DiarizeFailedEvent>("meeting-diarize-failed", (event) => {
       set({ job: null });
       if (!event.payload.cancelled) {
-        toast.error(
-          i18n.t("meetings.diarize.failed", { error: event.payload.message }),
-        );
+        toast.error(jobErrorMessage(event.payload.message));
       }
     });
+    listen<DiarizeFailedEvent>("history-retranscribe-failed", (event) => {
+      if (event.payload.cancelled) return;
+      console.error("Re-transcription failed:", event.payload.message);
+      toast.error(
+        event.payload.message === "interrupted"
+          ? i18n.t("meetings.errors.interrupted")
+          : i18n.t("settings.history.retranscribeError"),
+      );
+    });
 
-    const [job] = await Promise.all([
+    const [job, queue] = await Promise.all([
       commands.getDiarizationJob(),
+      commands.getTranscriptionQueue(),
       get().refreshMeetings(),
       get().refreshModels(),
     ]);
-    set({ job });
+    set({ job, queue });
   },
 
   refreshMeetings: async () => {
@@ -176,13 +178,6 @@ export const useMeetingStore = create<MeetingStore>()((set, get) => ({
   },
 
   diarize: async (historyId, options) => {
-    // Only one meeting job at a time: never hide the running one's progress.
-    if (get().job !== null) {
-      toast.error(i18n.t("settings.history.meetingBusy"));
-      return;
-    }
-    // Shown right away; the backend's progress events take over from here.
-    set({ job: pendingJob(historyId, null, options?.name) });
     const res = options
       ? await commands.diarizeHistoryEntryWithOptions(
           historyId,
@@ -192,26 +187,40 @@ export const useMeetingStore = create<MeetingStore>()((set, get) => ({
         )
       : await commands.diarizeHistoryEntry(historyId);
     if (res.status === "error") {
-      set({ job: null });
       toast.error(jobErrorMessage(res.error));
+      return;
     }
+    await get().announceQueued(
+      (item) => item.kind === "meeting" && item.history_id === historyId,
+    );
   },
 
   retranscribe: async (meetingId, options) => {
-    set({ job: pendingJob(null, meetingId) });
     const res = await commands.retranscribeMeeting(
       meetingId,
       options?.model || null,
       options?.enhance ?? null,
     );
     if (res.status === "error") {
-      set({ job: null });
       toast.error(jobErrorMessage(res.error));
+      return;
+    }
+    await get().announceQueued(
+      (item) =>
+        item.kind === "retranscribe_meeting" && item.meeting_id === meetingId,
+    );
+  },
+
+  announceQueued: async (isJob) => {
+    const queue = await commands.getTranscriptionQueue();
+    set({ queue });
+    if (queue.findIndex(isJob) > 0) {
+      toast.success(i18n.t("meetings.queue.added"));
     }
   },
 
-  cancel: async () => {
-    await commands.cancelMeetingDiarization();
+  cancel: async (jobId) => {
+    await commands.cancelTranscriptionJob(jobId);
   },
 
   showMeeting: (meetingId) =>

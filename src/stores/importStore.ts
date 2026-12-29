@@ -31,8 +31,6 @@ interface ImportStore {
   /** Entry History should select after an import (bumped by `nonce`). */
   focusId: number | null;
   nonce: number;
-  /** Imported entry whose plain transcription is running. */
-  transcribingId: number | null;
   /** Import `path`, then transcribe it or start the meeting. Resolves once
    *  the entry exists (true) or the import failed (false). */
   importFile: (path: string, options: ImportOptions) => Promise<boolean>;
@@ -47,14 +45,10 @@ const importErrorMessage = (error: string) =>
       ? i18n.t("import.errors.emptyAudio")
       : i18n.t("import.errors.failed", { error });
 
-/** Before importing a meeting: no other meeting running, models present
- *  (same checks as the History meeting button). False = don't import. */
+/** Before importing a meeting: models present (same check as the History
+ *  meeting button). False = don't import. */
 const meetingReady = async (): Promise<boolean> => {
   const meetings = useMeetingStore.getState();
-  if (meetings.job !== null) {
-    toast.error(i18n.t("settings.history.meetingBusy"));
-    return false;
-  }
   await meetings.refreshModels();
   if (useMeetingStore.getState().models?.ready) return true;
   if (!window.confirm(i18n.t("settings.history.meetingDownloadConfirm"))) {
@@ -66,7 +60,6 @@ const meetingReady = async (): Promise<boolean> => {
 export const useImportStore = create<ImportStore>()((set, get) => ({
   focusId: null,
   nonce: 0,
-  transcribingId: null,
 
   consumeFocus: () => {
     const id = get().focusId;
@@ -93,23 +86,20 @@ export const useImportStore = create<ImportStore>()((set, get) => ({
       return true;
     }
 
-    set({ transcribingId: id });
-    void commands
-      .retryHistoryEntryTranscription(id, null, false)
-      .then((result) => {
-        if (result.status === "error") {
-          toast.error(
-            result.error === "retranscribe_busy"
-              ? i18n.t("settings.history.retranscribeBusy")
-              : i18n.t("settings.history.retranscribeError"),
-          );
-        }
-      })
-      .finally(() =>
-        set((state) =>
-          state.transcribingId === id ? { transcribingId: null } : {},
-        ),
-      );
+    const queued = await commands.retryHistoryEntryTranscription(
+      id,
+      null,
+      false,
+    );
+    if (queued.status === "error") {
+      toast.error(i18n.t("settings.history.retranscribeError"));
+    } else {
+      await useMeetingStore
+        .getState()
+        .announceQueued(
+          (item) => item.kind === "text" && item.history_id === id,
+        );
+    }
     return true;
   },
 }));

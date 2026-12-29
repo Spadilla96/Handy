@@ -14,11 +14,11 @@ import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { commands, type HistoryEntry, type ModelInfo } from "@/bindings";
 import { useMeetingStore } from "../../../stores/meetingStore";
-import { useImportStore } from "../../../stores/importStore";
 import { importedTitle } from "@/lib/utils/historyTitle";
 import { AudioPlayer } from "../../ui/AudioPlayer";
 import { EditableTitle } from "../../ui/EditableTitle";
 import { MeetingJobProgress } from "../meetings/MeetingJobProgress";
+import { QueuedNotice } from "../meetings/MeetingQueue";
 import { IconButton, MeetingButton } from "./HistoryActions";
 
 /** Per-run choices for a re-transcription; empty = the app's defaults. */
@@ -74,10 +74,17 @@ export const HistoryDetail: React.FC<HistoryDetailProps> = ({
 }) => {
   const { t, i18n } = useTranslation();
   const [showCopied, setShowCopied] = useState(false);
-  const [retrying, setRetrying] = useState(false);
-  // An imported file being transcribed shows the same progress.
-  const importing = useImportStore((s) => s.transcribingId === entry.id);
-  const busy = retrying || importing;
+  // This entry's jobs: its text being redone (also how an imported file gets
+  // its first one) and its meeting being made.
+  const textJob = useMeetingStore((state) =>
+    state.queue.find((q) => q.kind === "text" && q.history_id === entry.id),
+  );
+  const waitingMeeting = useMeetingStore((state) =>
+    state.queue.find(
+      (q) => q.kind === "meeting" && q.history_id === entry.id && !q.running,
+    ),
+  );
+  const busy = textJob?.running ?? false;
   const [menuOpen, setMenuOpen] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [showOptions, setShowOptions] = useState(false);
@@ -160,17 +167,10 @@ export const HistoryDetail: React.FC<HistoryDetailProps> = ({
 
   const handleRetranscribe = async (options?: RetranscribeOptions) => {
     try {
-      setRetrying(true);
       await onRetranscribe(entry.id, options);
     } catch (error) {
       console.error("Failed to re-transcribe:", error);
-      toast.error(
-        error instanceof Error && error.message === "retranscribe_busy"
-          ? t("settings.history.retranscribeBusy")
-          : t("settings.history.retranscribeError"),
-      );
-    } finally {
-      setRetrying(false);
+      toast.error(t("settings.history.retranscribeError"));
     }
   };
 
@@ -279,7 +279,6 @@ export const HistoryDetail: React.FC<HistoryDetailProps> = ({
               key={entry.id}
               historyId={entry.id}
               titled={fileTitle !== null}
-              disabled={busy}
             />
             <IconButton
               onClick={() => setMenuOpen((v) => !v)}
@@ -306,7 +305,7 @@ export const HistoryDetail: React.FC<HistoryDetailProps> = ({
                       closeMenu();
                       void handleRetranscribe();
                     }}
-                    disabled={busy}
+                    disabled={textJob !== undefined}
                     className="w-full flex items-center gap-2 px-3 py-1.5 text-sm text-start hover:bg-mid-gray/15 cursor-pointer disabled:opacity-40"
                   >
                     <RotateCcw size={14} />
@@ -315,7 +314,7 @@ export const HistoryDetail: React.FC<HistoryDetailProps> = ({
                   <button
                     type="button"
                     onClick={() => setShowOptions((v) => !v)}
-                    disabled={busy}
+                    disabled={textJob !== undefined}
                     className="w-full flex items-center gap-2 px-3 py-1.5 text-sm text-start hover:bg-mid-gray/15 cursor-pointer disabled:opacity-40"
                   >
                     <SlidersHorizontal size={14} />
@@ -363,7 +362,7 @@ export const HistoryDetail: React.FC<HistoryDetailProps> = ({
                             enhance: optEnhance,
                           });
                         }}
-                        disabled={busy}
+                        disabled={textJob !== undefined}
                         className="w-full rounded-md bg-logo-primary px-3 py-1.5 text-sm font-medium text-white hover:opacity-90 cursor-pointer disabled:opacity-40"
                       >
                         {t("settings.history.retranscribeRun")}
@@ -412,6 +411,8 @@ export const HistoryDetail: React.FC<HistoryDetailProps> = ({
       </div>
 
       <div className="flex-1 min-h-0 overflow-y-auto border-t border-mid-gray/20 px-5 py-4">
+        {textJob && !textJob.running && <QueuedNotice item={textJob} />}
+        {waitingMeeting && <QueuedNotice item={waitingMeeting} />}
         {busy && (
           <style>{`
             @keyframes transcribe-pulse {

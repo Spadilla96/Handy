@@ -9,8 +9,11 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::fs;
 use std::path::PathBuf;
-use tauri::AppHandle;
+use std::sync::Arc;
+use tauri::{AppHandle, Manager};
 use tauri_specta::Event;
+
+use crate::managers::meeting::MeetingManager;
 
 /// Database migrations for transcription history.
 /// Each migration is applied in order. The library tracks which migrations
@@ -413,15 +416,40 @@ impl HistoryManager {
         }
     }
 
+    /// Mark an entry as saved, out of reach of the automatic cleanup.
+    pub fn keep_entry(&self, id: i64) -> Result<()> {
+        self.get_connection()?.execute(
+            "UPDATE transcription_history SET saved = 1 WHERE id = ?1",
+            params![id],
+        )?;
+        if let Some(entry) = self.find_entry(id)? {
+            if let Err(e) = (HistoryUpdatePayload::Updated { entry }).emit(&self.app_handle) {
+                error!("Failed to emit history-updated event: {}", e);
+            }
+        }
+        Ok(())
+    }
+
+    /// Entries the cleanup must leave alone: they are in the transcription
+    /// queue and their recording is still needed.
+    fn queued_ids(&self) -> Vec<i64> {
+        self.app_handle
+            .try_state::<Arc<MeetingManager>>()
+            .map(|meetings| meetings.queued_history_ids())
+            .unwrap_or_default()
+    }
+
+    /// Delete entries on behalf of the automatic cleanup.
     fn delete_entries_and_files(&self, entries: &[(i64, String)]) -> Result<usize> {
         if entries.is_empty() {
             return Ok(0);
         }
+        let queued = self.queued_ids();
 
         let conn = self.get_connection()?;
         let mut deleted_count = 0;
 
-        for (id, file_name) in entries {
+        for (id, file_name) in entries.iter().filter(|(id, _)| !queued.contains(id)) {
             // Delete database entry
             conn.execute(
                 "DELETE FROM transcription_history WHERE id = ?1",

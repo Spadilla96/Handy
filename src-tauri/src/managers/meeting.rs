@@ -10,9 +10,11 @@
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
@@ -23,8 +25,11 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauri::{AppHandle, Emitter, Manager};
 
-use crate::commands::history::{split_at_quiet_points, RetranscribeGuard, RETRANSCRIBE_BUSY};
+use crate::commands::history::split_at_quiet_points;
 use crate::managers::history::{user_title, HistoryEntry, HistoryManager};
+use crate::managers::job_queue::{
+    JobKind, JobQueue, JobSpec, QueueItem, QueuedJob, ALREADY_QUEUED,
+};
 use crate::managers::meeting_transcript::{
     attribute_all, build_utterances, SpeakerSegment, TimedSegment,
 };
@@ -76,6 +81,12 @@ const MEETING_ASR_MODELS: [&str; 3] = [
 const DIAR_PROGRESS_SHARE: f64 = 0.1;
 /// Reached by a crowded meeting, which is diarized a second time in windows.
 const WINDOWS_PROGRESS_SHARE: f64 = 0.2;
+
+/// After startup, before resuming the jobs left in the queue.
+const QUEUE_RESUME_DELAY: Duration = Duration::from_secs(15);
+/// Starts a job gets. Closing Handy uses one up; so does crashing it, which
+/// must not happen again every time it opens.
+const MAX_JOB_ATTEMPTS: u32 = 3;
 
 #[derive(Clone, Debug, Serialize, Type)]
 pub struct MeetingModelsStatus {
@@ -220,21 +231,9 @@ pub struct JobOptions {
     pub enhance: bool,
 }
 
-/// What a meeting job processes.
-enum JobSource {
-    /// A history entry's recording, saved as a new meeting.
-    History {
-        entry: HistoryEntry,
-        name: Option<String>,
-    },
-    /// A saved meeting's own recording, replacing its transcript.
-    Meeting { id: i64 },
-}
-
 struct RunningJob {
     info: DiarizationJob,
     child: Arc<Mutex<Child>>,
-    cancelled: bool,
     started: Instant,
 }
 
@@ -242,7 +241,13 @@ pub struct MeetingManager {
     app: AppHandle,
     db_path: PathBuf,
     models_dir: PathBuf,
+    queue: Mutex<JobQueue>,
+    /// Signalled when a job is added.
+    queue_changed: Condvar,
+    /// The meeting job being processed. Lock after `queue`, never before.
     job: Mutex<Option<RunningJob>>,
+    /// The running job, of any kind, was asked to stop.
+    cancelled: AtomicBool,
     downloading: Mutex<bool>,
     download_progress: Mutex<(u64, u64)>,
 }
@@ -252,11 +257,16 @@ impl MeetingManager {
         let data_dir = crate::portable::app_data_dir(app)?;
         let models_dir = data_dir.join("models").join("meeting");
         std::fs::create_dir_all(&models_dir)?;
+        let db_path = data_dir.join("meetings.db");
+        let queue = JobQueue::open(Connection::open(&db_path)?)?;
         let manager = Self {
             app: app.clone(),
-            db_path: data_dir.join("meetings.db"),
+            db_path,
             models_dir,
+            queue: Mutex::new(queue),
+            queue_changed: Condvar::new(),
             job: Mutex::new(None),
+            cancelled: AtomicBool::new(false),
             downloading: Mutex::new(false),
             download_progress: Mutex::new((0, 0)),
         };
@@ -747,6 +757,8 @@ impl MeetingManager {
 
     /// Remove a meeting's recording but keep its transcript.
     pub fn delete_audio(&self, id: i64) -> Result<()> {
+        // Without it there is nothing to re-transcribe.
+        self.remove_waiting(|j| j.spec.meeting_id == Some(id));
         let file_name: String = self.conn()?.query_row(
             "SELECT file_name FROM meetings WHERE id = ?1",
             params![id],
@@ -777,8 +789,9 @@ impl MeetingManager {
             )?
             .query_map(params![now - AUDIO_RETENTION_SECS], |r| r.get(0))?
             .collect::<rusqlite::Result<_>>()?;
+        let queued = self.queue.lock().unwrap().meeting_ids();
         let mut removed = 0;
-        for id in ids {
+        for id in ids.into_iter().filter(|id| !queued.contains(id)) {
             match self.delete_audio(id) {
                 Ok(()) => removed += 1,
                 Err(e) => warn!("Could not delete expired audio of meeting #{id}: {e:#}"),
@@ -1011,15 +1024,11 @@ impl MeetingManager {
         self.job.lock().unwrap().as_ref().map(|j| j.info.clone())
     }
 
-    /// Start turning a history entry's recording into a meeting. Returns once
-    /// the worker is running; progress, completion and failure arrive as the
+    /// Queue a history entry's recording to become a meeting. It runs when its
+    /// turn comes; progress, completion and failure arrive as the
     /// `meeting-diarize-progress`, `meeting-saved` and `meeting-diarize-failed`
     /// events.
-    pub fn start_diarization(
-        self: &Arc<Self>,
-        entry: HistoryEntry,
-        name: Option<String>,
-    ) -> Result<()> {
+    pub fn start_diarization(&self, entry: HistoryEntry, name: Option<String>) -> Result<()> {
         // Meetings get the audio enhancement by default for the best text quality.
         let options = JobOptions {
             model: None,
@@ -1031,126 +1040,294 @@ impl MeetingManager {
     /// Like [`Self::start_diarization`], with the text model and audio
     /// enhancement chosen by the user (used when importing an audio file).
     pub fn start_diarization_with_options(
-        self: &Arc<Self>,
+        &self,
         entry: HistoryEntry,
         name: Option<String>,
         options: JobOptions,
     ) -> Result<()> {
-        self.start_job(JobSource::History { entry, name }, options)
-    }
-
-    /// Redo a saved meeting from its own recording: speakers and text, with
-    /// the chosen model and audio enhancement. Its speaker names are reset
-    /// (speaker ids change); title, name and audio settings are kept.
-    /// Completion arrives as `meeting-updated`, failure as
-    /// `meeting-diarize-failed`.
-    pub fn retranscribe_meeting(self: &Arc<Self>, id: i64, options: JobOptions) -> Result<()> {
-        self.start_job(JobSource::Meeting { id }, options)
-    }
-
-    fn start_job(self: &Arc<Self>, source: JobSource, options: JobOptions) -> Result<()> {
         // A new meeting takes its History title unless one is given.
-        let (typed, name) = match &source {
-            JobSource::History { entry, name } => {
-                let typed = name
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|n| !n.is_empty())
-                    .map(str::to_string);
-                let name = typed
-                    .clone()
-                    .or_else(|| user_title(&entry.title))
-                    .unwrap_or_default();
-                (typed, name)
-            }
-            JobSource::Meeting { .. } => (None, String::new()),
+        let typed = name
+            .as_deref()
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+            .map(str::to_string);
+        let history_id = entry.id;
+        let mut spec = JobSpec {
+            kind: JobKind::Meeting,
+            history_id: Some(history_id),
+            meeting_id: None,
+            name: typed
+                .clone()
+                .or_else(|| user_title(&entry.title))
+                .unwrap_or_default(),
+            recorded_at: entry.timestamp,
+            model: options.model.filter(|m| !m.is_empty()),
+            enhance: options.enhance,
+            file_name: String::new(),
+            entry: None,
         };
-        let mut job_guard = self.job.lock().unwrap();
-        if job_guard.is_some() {
-            bail!("Another recording is already being processed as a meeting");
+        // Said now rather than when its turn comes.
+        self.check_models(spec.model.as_deref())?;
+        if self.queue.lock().unwrap().contains(&spec) {
+            bail!(ALREADY_QUEUED);
         }
+        // The meeting owns a copy of the recording, so neither pruning nor
+        // deleting the history entry can take it away.
+        let recordings = self.recordings_dir();
+        let source_wav = recordings.join(&entry.file_name);
+        if !source_wav.exists() {
+            bail!("The recording for this entry no longer exists");
+        }
+        spec.file_name = format!(
+            "meeting-{}-{}-{}.wav",
+            entry.timestamp,
+            entry.id,
+            chrono::Utc::now().timestamp()
+        );
+        std::fs::copy(&source_wav, recordings.join(&spec.file_name))
+            .with_context(|| format!("copying {}", source_wav.display()))?;
+        spec.entry = Some(entry);
+        let copy = recordings.join(&spec.file_name);
+        if let Err(e) = self.enqueue(spec) {
+            let _ = std::fs::remove_file(copy);
+            return Err(e);
+        }
+        // Keep the title in History too, where it can still be edited until
+        // the job ends.
+        if let Some(title) = typed {
+            let history = self.app.state::<Arc<HistoryManager>>();
+            if let Err(e) = history.rename_entry(history_id, &title) {
+                warn!("Could not title history entry {history_id}: {e:#}");
+            }
+        }
+        Ok(())
+    }
+
+    /// Queue redoing a saved meeting from its own recording: speakers and
+    /// text, with the chosen model and audio enhancement. Its speaker names
+    /// are reset (speaker ids change); title, name and audio settings are
+    /// kept. Completion arrives as `meeting-updated`, failure as
+    /// `meeting-diarize-failed`.
+    pub fn retranscribe_meeting(&self, id: i64, options: JobOptions) -> Result<()> {
+        let model = options.model.filter(|m| !m.is_empty());
+        self.check_models(model.as_deref())?;
+        let meeting = self.get(id)?;
+        if !meeting.audio_available {
+            bail!("no-audio");
+        }
+        self.enqueue(JobSpec {
+            kind: JobKind::RetranscribeMeeting,
+            history_id: None,
+            meeting_id: Some(id),
+            name: meeting.name,
+            recorded_at: meeting.started_at,
+            model,
+            enhance: options.enhance,
+            file_name: String::new(),
+            entry: None,
+        })
+    }
+
+    /// Queue redoing a history entry's plain text. Progress arrives as
+    /// `history-retranscribe-progress`, the text as a history update and
+    /// failure as `history-retranscribe-failed`.
+    pub fn retranscribe_entry(&self, entry: &HistoryEntry, options: JobOptions) -> Result<()> {
+        self.enqueue(JobSpec {
+            kind: JobKind::Text,
+            history_id: Some(entry.id),
+            meeting_id: None,
+            name: user_title(&entry.title).unwrap_or_default(),
+            recorded_at: entry.timestamp,
+            model: options.model.filter(|m| !m.is_empty()),
+            enhance: options.enhance,
+            file_name: String::new(),
+            entry: None,
+        })
+    }
+
+    /// The text model to use, or `models-missing` if a needed one isn't there.
+    fn check_models(&self, model: Option<&str>) -> Result<String> {
         if !self.model_ready(&DIAR_MODEL) {
             bail!("models-missing");
         }
-        let asr_model = match options.model.as_deref().filter(|m| !m.is_empty()) {
+        match model {
             Some(m) => {
                 let models = self.app.state::<Arc<ModelManager>>();
                 if !models.get_model_info(m).is_some_and(|i| i.is_downloaded) {
                     bail!("models-missing");
                 }
-                m.to_string()
+                Ok(m.to_string())
             }
-            None => self
+            None => Ok(self
                 .meeting_asr_model()
                 .context("models-missing")?
-                .to_string(),
-        };
-        // The text model is loaded into the shared transcription engine, like
-        // a re-transcription: never run both at once.
-        let retranscribe_guard =
-            RetranscribeGuard::acquire().ok_or_else(|| anyhow::anyhow!(RETRANSCRIBE_BUSY))?;
-        let worker = self.worker_path()?;
-        let recordings = self.recordings_dir();
+                .to_string()),
+        }
+    }
 
-        // The audio to process. A new meeting owns a copy of the history
-        // recording, so pruning the dictation history can never take it
-        // away; a re-transcription works on the meeting's own file and must
-        // never delete it.
-        let (file_name, owned_copy, history_id, meeting_id) = match &source {
-            JobSource::History { entry, .. } => {
-                let source_wav = recordings.join(&entry.file_name);
-                if !source_wav.exists() {
-                    bail!("The recording for this entry no longer exists");
+    // ---- queue ----------------------------------------------------------------
+
+    fn enqueue(&self, spec: JobSpec) -> Result<()> {
+        let label = job_label(&spec);
+        let id = self.queue.lock().unwrap().push(spec)?;
+        info!("Queued {label} as job {id}");
+        self.queue_changed.notify_one();
+        self.emit_queue();
+        Ok(())
+    }
+
+    /// The jobs in order, the running one first.
+    pub fn queue_items(&self) -> Vec<QueueItem> {
+        self.queue.lock().unwrap().items()
+    }
+
+    fn emit_queue(&self) {
+        let _ = self
+            .app
+            .emit("transcription-queue-changed", self.queue_items());
+    }
+
+    /// History entries whose recording a job still needs.
+    pub fn queued_history_ids(&self) -> Vec<i64> {
+        self.queue.lock().unwrap().history_ids()
+    }
+
+    /// Run the queued jobs one by one for as long as Handy is open, starting
+    /// with those left from the last session.
+    pub fn start_queue(self: &Arc<Self>) {
+        let manager = self.clone();
+        std::thread::spawn(move || {
+            let left = manager.queue_items().len();
+            if left > 0 {
+                info!("Resuming {left} queued job(s)");
+                std::thread::sleep(QUEUE_RESUME_DELAY);
+            }
+            loop {
+                let job = {
+                    let mut queue = manager.queue.lock().unwrap();
+                    loop {
+                        if let Some(job) = queue.start_next() {
+                            // Under the lock: a cancel is always for this job.
+                            manager.cancelled.store(false, Ordering::Release);
+                            break job;
+                        }
+                        queue = manager.queue_changed.wait(queue).unwrap();
+                    }
+                };
+                manager.run_job(job);
+            }
+        });
+    }
+
+    /// Run a job to its end and report the outcome. Nothing it does, not even
+    /// a panic, stops the ones behind it.
+    fn run_job(&self, job: QueuedJob) {
+        let spec = &job.spec;
+        let label = job_label(spec);
+        let started = Instant::now();
+        self.emit_queue();
+        let result = if job.attempts > MAX_JOB_ATTEMPTS {
+            Err(anyhow::anyhow!("interrupted"))
+        } else {
+            info!("Starting job {} ({label})", job.id);
+            catch_unwind(AssertUnwindSafe(|| match (spec.kind, spec.history_id) {
+                (JobKind::Text, Some(id)) => crate::commands::history::transcribe_entry(
+                    &self.app,
+                    id,
+                    spec.model.clone(),
+                    spec.enhance,
+                    &|| self.is_cancelled(),
+                )
+                .map(|_| id),
+                _ => self.run_meeting(spec, &label),
+            }))
+            .unwrap_or_else(|_| Err(anyhow::anyhow!("the job crashed")))
+        };
+        *self.job.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        let cancelled = result.is_err() && self.is_cancelled();
+        if result.is_err() {
+            self.discard_copy(spec);
+            if let (JobKind::Meeting, Some(id), false) = (spec.kind, spec.history_id, cancelled) {
+                // It may be past the history limit by now: keep it for a retry.
+                let history = self.app.state::<Arc<HistoryManager>>();
+                if let Err(e) = history.keep_entry(id) {
+                    warn!("Could not keep the recording of {label}: {e:#}");
                 }
-                let file_name = format!(
-                    "meeting-{}-{}.wav",
-                    entry.timestamp,
-                    chrono::Utc::now().timestamp()
+            }
+        }
+        self.queue.lock().unwrap().finish();
+        self.emit_queue();
+
+        match result {
+            Ok(id) => {
+                info!("Finished {label} in {:.0}s", started.elapsed().as_secs_f64());
+                let _ = match (spec.kind, spec.history_id) {
+                    (JobKind::Meeting, Some(history_id)) => self.app.emit(
+                        "meeting-saved",
+                        MeetingSavedEvent {
+                            history_id,
+                            meeting_id: id,
+                        },
+                    ),
+                    (JobKind::RetranscribeMeeting, _) => self
+                        .app
+                        .emit("meeting-updated", MeetingUpdatedEvent { meeting_id: id }),
+                    // The history entry's own update already told the UI.
+                    _ => Ok(()),
+                };
+            }
+            Err(e) => {
+                if cancelled {
+                    info!("Processing of {label} cancelled");
+                } else {
+                    error!("Processing of {label} failed: {e:#}");
+                }
+                let event = match spec.kind {
+                    JobKind::Text => "history-retranscribe-failed",
+                    _ => "meeting-diarize-failed",
+                };
+                let _ = self.app.emit(
+                    event,
+                    DiarizeFailedEvent {
+                        history_id: spec.history_id,
+                        meeting_id: spec.meeting_id,
+                        message: format!("{e:#}"),
+                        cancelled,
+                    },
                 );
-                std::fs::copy(&source_wav, recordings.join(&file_name))
-                    .with_context(|| format!("copying {}", source_wav.display()))?;
-                (file_name, true, Some(entry.id), None)
             }
-            JobSource::Meeting { id } => {
-                let file_name = self.meeting_file_name(*id)?;
-                if !self.audio_available(&file_name) {
-                    bail!("no-audio");
-                }
-                (file_name, false, None, Some(*id))
-            }
-        };
-        let wav_path = recordings.join(&file_name);
-        let label = match (history_id, meeting_id) {
-            (Some(h), _) => format!("history entry #{h}"),
-            (_, Some(m)) => format!("meeting #{m}"),
-            _ => String::new(),
-        };
-        let discard = move |path: &Path| {
-            if owned_copy {
-                let _ = std::fs::remove_file(path);
-            }
-        };
-        let duration = match wav_duration_secs(&wav_path) {
-            Ok(d) => d,
-            Err(e) => {
-                discard(&wav_path);
-                return Err(e);
-            }
-        };
+        }
+    }
 
-        let (child, stdout) = match self.spawn_worker(&worker, &wav_path) {
-            Ok(c) => c,
-            Err(e) => {
-                discard(&wav_path);
-                return Err(e);
-            }
+    /// Delete the copy of the recording made for a meeting that won't be.
+    fn discard_copy(&self, spec: &JobSpec) {
+        if spec.kind == JobKind::Meeting && !spec.file_name.is_empty() {
+            let _ = std::fs::remove_file(self.recordings_dir().join(&spec.file_name));
+        }
+    }
+
+    /// Diarize and transcribe a recording, and save the result as a new
+    /// meeting or over the one it comes from. Returns the meeting's id.
+    fn run_meeting(&self, spec: &JobSpec, label: &str) -> Result<i64> {
+        let asr_model = self.check_models(spec.model.as_deref())?;
+        let worker = self.worker_path()?;
+        let file_name = match spec.meeting_id {
+            Some(id) => self.meeting_file_name(id)?,
+            None => spec.file_name.clone(),
         };
+        if !self.audio_available(&file_name) {
+            bail!("no-audio");
+        }
+        let wav_path = self.recordings_dir().join(&file_name);
+        let duration = wav_duration_secs(&wav_path)?;
+        let started = Instant::now();
+        let (child, stdout) = self.spawn_worker(&worker, &wav_path)?;
         let child = Arc::new(Mutex::new(child));
 
         let info = DiarizationJob {
-            history_id,
-            meeting_id,
-            name,
+            history_id: spec.history_id,
+            meeting_id: spec.meeting_id,
+            name: spec.name.clone(),
             progress: 0.0,
             backend: None,
             stage: STAGE_DIARIZING.to_string(),
@@ -1160,158 +1337,127 @@ impl MeetingManager {
             remaining_ms: None,
             utterances: Vec::new(),
         };
-        *job_guard = Some(RunningJob {
+        *self.job.lock().unwrap() = Some(RunningJob {
             info: info.clone(),
             child: child.clone(),
-            cancelled: false,
-            started: Instant::now(),
+            started,
         });
-        drop(job_guard);
-        let _ = self.app.emit("meeting-diarize-progress", info);
-        // Keep the title in History too, where it can still be edited while
-        // the job runs.
-        if let (Some(id), Some(title)) = (history_id, typed) {
-            let history = self.app.state::<Arc<HistoryManager>>();
-            if let Err(e) = history.rename_entry(id, &title) {
-                warn!("Could not title history entry {id}: {e:#}");
-            }
+        if self.is_cancelled() {
+            // Cancelled before there was a process to stop.
+            let _ = child.lock().unwrap().kill();
         }
+        let _ = self.app.emit("meeting-diarize-progress", info);
         info!(
             "Diarizing {label} ({duration:.0}s, {file_name}) with {asr_model}, enhance={}",
-            options.enhance
+            spec.enhance
         );
 
-        let manager = self.clone();
-        std::thread::spawn(move || {
-            let _retranscribe_guard = retranscribe_guard;
-            let started = Instant::now();
-            let segments = manager.read_worker_output(stdout, duration, (0.0, DIAR_PROGRESS_SHARE));
-            {
-                let mut child = child.lock().unwrap();
-                let _ = child.kill();
-                let _ = child.wait();
-            }
-            let mut heard = Vec::new();
-            let outcome = segments.and_then(|segments| {
-                let segments = manager.split_crowded(&worker, &wav_path, segments, duration)?;
-                info!(
-                    "Diarized {label} into {} segments in {:.0}s; transcribing",
-                    segments.len(),
-                    started.elapsed().as_secs_f64()
-                );
-                heard = manager
-                    .recognize_speakers(&wav_path, &segments)
-                    .unwrap_or_else(|e| {
-                        warn!("Could not recognise the voices of {label}: {e:#}");
-                        Vec::new()
-                    });
-                manager.transcribe_meeting(&wav_path, &asr_model, &segments, options.enhance)
-            });
-            // The title as it stands now: it may have been typed meanwhile.
-            let (cancelled, title) = manager
-                .job
-                .lock()
-                .unwrap()
-                .take()
-                .map(|j| (j.cancelled, j.info.name))
-                .unwrap_or_default();
-            let utterances = match (cancelled, outcome) {
-                (true, _) => Err(anyhow::anyhow!("cancelled")),
-                (false, result) => result,
-            };
-            let result = utterances.and_then(|utterances| match &source {
-                JobSource::History { entry, .. } => {
-                    // An imported file goes straight to a meeting: give its
-                    // history entry the text too, so it doesn't look failed.
-                    let plain = entry
-                        .transcription_text
-                        .trim()
-                        .is_empty()
-                        .then(|| plain_meeting_text(&utterances))
-                        .filter(|t| !t.is_empty());
-                    let meeting_id =
-                        manager.save_meeting(entry, &file_name, duration, utterances, &title)?;
-                    manager.save_voices(meeting_id, &heard);
-                    if let Some(text) = plain {
-                        let history = manager.app.state::<Arc<HistoryManager>>();
-                        if let Err(e) = history.update_transcription(entry.id, text, None, None) {
-                            warn!("Could not fill history entry {}: {e}", entry.id);
-                        }
-                    }
-                    let _ = manager.app.emit(
-                        "meeting-saved",
-                        MeetingSavedEvent {
-                            history_id: entry.id,
-                            meeting_id,
-                        },
-                    );
-                    Ok(meeting_id)
-                }
-                JobSource::Meeting { id } => {
-                    manager.replace_transcript(*id, utterances)?;
-                    manager.save_voices(*id, &heard);
-                    let _ = manager
-                        .app
-                        .emit("meeting-updated", MeetingUpdatedEvent { meeting_id: *id });
-                    Ok(*id)
-                }
-            });
-            match result {
-                Ok(meeting_id) => info!(
-                    "Meeting #{meeting_id} saved from {label} in {:.0}s",
-                    started.elapsed().as_secs_f64()
-                ),
-                Err(e) => {
-                    if cancelled {
-                        info!("Processing of {label} cancelled");
-                    } else {
-                        error!("Processing of {label} failed: {e:#}");
-                    }
-                    discard(&wav_path);
-                    let _ = manager.app.emit(
-                        "meeting-diarize-failed",
-                        DiarizeFailedEvent {
-                            history_id,
-                            meeting_id,
-                            message: format!("{e:#}"),
-                            cancelled,
-                        },
-                    );
-                }
-            }
-        });
-        Ok(())
-    }
-
-    /// Stop the running diarization, if any. The job's own thread cleans up.
-    pub fn cancel_diarization(&self) {
-        if let Some(job) = self.job.lock().unwrap().as_mut() {
-            job.cancelled = true;
-            let _ = job.child.lock().unwrap().kill();
+        let segments = self.read_worker_output(stdout, duration, (0.0, DIAR_PROGRESS_SHARE));
+        {
+            let mut child = child.lock().unwrap();
+            let _ = child.kill();
+            let _ = child.wait();
         }
+        let segments = self.split_crowded(&worker, &wav_path, segments?, duration)?;
+        info!(
+            "Diarized {label} into {} segments in {:.0}s; transcribing",
+            segments.len(),
+            started.elapsed().as_secs_f64()
+        );
+        let heard = self
+            .recognize_speakers(&wav_path, &segments)
+            .unwrap_or_else(|e| {
+                warn!("Could not recognise the voices of {label}: {e:#}");
+                Vec::new()
+            });
+        let utterances =
+            self.transcribe_meeting(&wav_path, &asr_model, &segments, spec.enhance)?;
+        if self.is_cancelled() {
+            bail!("cancelled");
+        }
+
+        if let Some(id) = spec.meeting_id {
+            self.replace_transcript(id, utterances)?;
+            self.save_voices(id, &heard);
+            return Ok(id);
+        }
+        // The entry as it stands now, or as it was if it's gone.
+        let history = self.app.state::<Arc<HistoryManager>>();
+        let entry = spec
+            .history_id
+            .and_then(|id| history.find_entry(id).ok().flatten())
+            .or_else(|| spec.entry.clone())
+            .context("the history entry no longer exists")?;
+        // The title too: it may have been typed meanwhile.
+        let title = self
+            .current_job()
+            .map_or_else(|| spec.name.clone(), |j| j.name);
+        // An imported file goes straight to a meeting: give its history entry
+        // the text too, so it doesn't look failed.
+        let plain = entry
+            .transcription_text
+            .trim()
+            .is_empty()
+            .then(|| plain_meeting_text(&utterances))
+            .filter(|t| !t.is_empty());
+        let id = self.save_meeting(&entry, &file_name, duration, utterances, &title)?;
+        self.save_voices(id, &heard);
+        if let Some(text) = plain {
+            if let Err(e) = history.update_transcription(entry.id, text, None, None) {
+                warn!("Could not fill history entry {}: {e}", entry.id);
+            }
+        }
+        Ok(id)
     }
 
-    /// A History entry was renamed: if it is being processed, the meeting
-    /// takes the new title.
+    /// Stop a job if it is running, or take it out of the queue.
+    pub fn cancel_job(&self, id: i64) {
+        {
+            // Held until the process is stopped, so that the next job can't
+            // start in between and be stopped instead.
+            let queue = self.queue.lock().unwrap();
+            if queue.running_id() == Some(id) {
+                self.cancelled.store(true, Ordering::Release);
+                if let Some(job) = self.job.lock().unwrap().as_ref() {
+                    let _ = job.child.lock().unwrap().kill();
+                }
+                return;
+            }
+        }
+        self.remove_waiting(|j| j.id == id);
+    }
+
+    /// Take waiting jobs out of the queue, with their copies of the audio.
+    pub fn remove_waiting(&self, matches: impl Fn(&QueuedJob) -> bool) {
+        let removed = self.queue.lock().unwrap().remove_waiting(matches);
+        if removed.is_empty() {
+            return;
+        }
+        for job in &removed {
+            info!("Removed {} from the queue", job_label(&job.spec));
+            self.discard_copy(&job.spec);
+        }
+        self.emit_queue();
+    }
+
+    /// A History entry was renamed: the meeting it is becoming, waiting or
+    /// being processed, takes the new title.
     pub fn job_entry_renamed(&self, history_id: i64, name: String) {
+        if !self.queue.lock().unwrap().rename(history_id, &name) {
+            return;
+        }
+        self.emit_queue();
         let is_current = self
-            .job
-            .lock()
-            .unwrap()
-            .as_ref()
-            .is_some_and(|j| j.info.history_id == Some(history_id));
+            .current_job()
+            .is_some_and(|j| j.history_id == Some(history_id));
         if is_current {
             self.update_job(|j| j.name = name);
         }
     }
 
+    /// Whether the running job was asked to stop.
     fn is_cancelled(&self) -> bool {
-        self.job
-            .lock()
-            .unwrap()
-            .as_ref()
-            .map(|j| j.cancelled)
-            .unwrap_or(true)
+        self.cancelled.load(Ordering::Acquire)
     }
 
     /// Start the worker on a recording: diarization only, its own ASR is
@@ -1432,7 +1578,7 @@ impl MeetingManager {
         let (child, stdout) = self.spawn_worker(worker, wav_path)?;
         let child = Arc::new(Mutex::new(child));
         let running = match self.job.lock().unwrap().as_mut() {
-            Some(job) if !job.cancelled => {
+            Some(job) if !self.is_cancelled() => {
                 job.child = child.clone();
                 true
             }
@@ -1470,9 +1616,16 @@ impl MeetingManager {
             .state::<Arc<TranscriptionManager>>()
             .inner()
             .clone();
+        // The previous job may have left the reload of the dictation model
+        // pending; a dictation now would trigger it and swap the model under
+        // this meeting. It is asked for again at the end.
+        let reload_pending = tm.take_pending_reload();
         let swapped = tm.get_current_model().as_deref() != Some(model_id);
         if swapped {
-            tm.load_model(model_id)?;
+            if let Err(e) = tm.load_model(model_id) {
+                tm.reload_model_on_next_use();
+                return Err(e);
+            }
         }
         let result = (|| -> Result<Vec<Utterance>> {
             let chunks = split_at_quiet_points(&samples);
@@ -1513,7 +1666,7 @@ impl MeetingManager {
             Ok(build_utterances(&attribute_all(&timed, segments)))
         })();
         // Go back to the user's dictation model the next time one is needed.
-        if swapped {
+        if swapped || reload_pending {
             tm.reload_model_on_next_use();
         }
         result
@@ -2067,6 +2220,16 @@ enum WorkerEvent {
     Error {
         message: String,
     },
+}
+
+/// A job as the log names it.
+fn job_label(spec: &JobSpec) -> String {
+    match (spec.history_id, spec.meeting_id) {
+        (Some(h), _) if spec.kind == JobKind::Text => format!("text of history entry #{h}"),
+        (Some(h), _) => format!("history entry #{h}"),
+        (_, Some(m)) => format!("meeting #{m}"),
+        _ => "recording".to_string(),
+    }
 }
 
 /// Convenience used by commands: an error message the UI can show.

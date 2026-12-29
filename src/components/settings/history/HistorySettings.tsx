@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { readFile } from "@tauri-apps/plugin-fs";
-import { Mic, Search, Star, Users } from "lucide-react";
+import { Clock, Loader2, Mic, Search, Star, Users } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import {
   commands,
@@ -71,6 +71,8 @@ interface HistoryRowProps {
   entry: HistoryEntry;
   selected: boolean;
   isMeeting: boolean;
+  /** Being processed, or waiting in the queue. */
+  job: "running" | "waiting" | null;
   locale: string;
   emptyLabel: string;
   onSelect: () => void;
@@ -80,6 +82,7 @@ const HistoryRow: React.FC<HistoryRowProps> = ({
   entry,
   selected,
   isMeeting,
+  job,
   locale,
   emptyLabel,
   onSelect,
@@ -88,6 +91,7 @@ const HistoryRow: React.FC<HistoryRowProps> = ({
     hour: "2-digit",
     minute: "2-digit",
   }).format(new Date(Number(entry.timestamp) * 1000));
+  const { t } = useTranslation();
   const text = entry.transcription_text.trim();
   const fileTitle = importedTitle(entry.title);
 
@@ -110,6 +114,20 @@ const HistoryRow: React.FC<HistoryRowProps> = ({
           </span>
         )}
         <span className="flex-1" />
+        {job === "waiting" && (
+          <Clock
+            size={12}
+            className="text-logo-primary"
+            aria-label={t("settings.history.queued")}
+          />
+        )}
+        {job === "running" && (
+          <Loader2
+            size={12}
+            className="animate-spin text-logo-primary"
+            aria-label={t("settings.history.transcribing")}
+          />
+        )}
         {isMeeting && (
           <Users size={12} className="text-logo-primary" aria-hidden="true" />
         )}
@@ -137,6 +155,12 @@ export const HistorySettings: React.FC = () => {
   const { t, i18n } = useTranslation();
   const osType = useOsType();
   const meetingByHistory = useMeetingStore((s) => s.meetingByHistory);
+  const queue = useMeetingStore((s) => s.queue);
+  const jobState = (historyId: number) => {
+    const jobs = queue.filter((item) => item.history_id === historyId);
+    if (jobs.length === 0) return null;
+    return jobs.some((item) => item.running) ? "running" : "waiting";
+  };
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<Filter>("all");
   const [entries, setEntries] = useState<HistoryEntry[]>([]);
@@ -287,6 +311,9 @@ export const HistorySettings: React.FC = () => {
     if (result.status !== "ok") {
       throw new Error(String(result.error));
     }
+    await useMeetingStore
+      .getState()
+      .announceQueued((item) => item.kind === "text" && item.history_id === id);
   };
 
   const openRecordingsFolder = async () => {
@@ -395,6 +422,7 @@ export const HistorySettings: React.FC = () => {
             entry={entry}
             selected={entry.id === selectedEntry?.id}
             isMeeting={meetingByHistory[entry.id] !== undefined}
+            job={jobState(entry.id)}
             locale={i18n.language}
             emptyLabel={t("settings.history.transcriptionFailed")}
             onSelect={() => setSelectedId(entry.id)}

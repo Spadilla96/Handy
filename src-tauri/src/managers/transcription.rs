@@ -394,6 +394,12 @@ impl TranscriptionManager {
         self.reload_model_on_next_use.store(true, Ordering::Release);
     }
 
+    /// Withdraw a pending [`Self::reload_model_on_next_use`], if any, and say
+    /// whether there was one.
+    pub fn take_pending_reload(&self) -> bool {
+        self.reload_model_on_next_use.swap(false, Ordering::AcqRel)
+    }
+
     /// Atomically check whether a model load is in progress and, if not, mark
     /// one as starting. Returns a [`LoadingGuard`] whose [`Drop`] impl will
     /// clear the flag and wake waiters. Returns `None` if a load is already in

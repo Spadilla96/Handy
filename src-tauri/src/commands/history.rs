@@ -1,40 +1,13 @@
 use crate::actions::process_transcription_output;
 use crate::managers::{
     history::{user_title, HistoryEntry, HistoryManager, PaginatedHistory},
-    meeting::MeetingManager,
+    job_queue::JobKind,
+    meeting::{JobOptions, MeetingManager},
     transcription::TranscriptionManager,
 };
 use serde::Serialize;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter, Manager, State};
-
-/// Error returned when a re-transcription is requested while another runs.
-/// The frontend matches on this exact string.
-pub(crate) const RETRANSCRIBE_BUSY: &str = "retranscribe_busy";
-
-/// Only one re-transcription may run at a time: they share one engine, and a
-/// second run that loads a different model swaps it out from under the first
-/// (their windows then get mixed between two models).
-static RETRANSCRIBING: AtomicBool = AtomicBool::new(false);
-
-/// Clears [`RETRANSCRIBING`] when dropped, however the command ends.
-pub(crate) struct RetranscribeGuard;
-
-impl RetranscribeGuard {
-    pub(crate) fn acquire() -> Option<Self> {
-        RETRANSCRIBING
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .ok()
-            .map(|_| Self)
-    }
-}
-
-impl Drop for RetranscribeGuard {
-    fn drop(&mut self) {
-        RETRANSCRIBING.store(false, Ordering::Release);
-    }
-}
 
 /// Sent as `history-retranscribe-progress` after each window of a
 /// re-transcription is done (and once with `done: 0` when it starts).
@@ -110,122 +83,158 @@ pub async fn get_audio_file_path(
 #[tauri::command]
 #[specta::specta]
 pub async fn delete_history_entry(
-    _app: AppHandle,
+    app: AppHandle,
     history_manager: State<'_, Arc<HistoryManager>>,
     id: i64,
 ) -> Result<(), String> {
+    // A meeting being made from it goes on: it has its own copy of the audio.
+    if let Some(meetings) = app.try_state::<Arc<MeetingManager>>() {
+        meetings.remove_waiting(|j| {
+            j.spec.kind == JobKind::Text && j.spec.history_id == Some(id)
+        });
+    }
     history_manager
         .delete_entry(id)
         .await
         .map_err(|e| e.to_string())
 }
 
+/// Queue transcribing a history entry's recording again. Returns once it is
+/// queued; see [`MeetingManager::retranscribe_entry`] for the events.
 #[tauri::command]
 #[specta::specta]
 pub async fn retry_history_entry_transcription(
     app: AppHandle,
     history_manager: State<'_, Arc<HistoryManager>>,
-    transcription_manager: State<'_, Arc<TranscriptionManager>>,
     id: i64,
     model: Option<String>,
     enhance: Option<bool>,
 ) -> Result<(), String> {
-    let _guard = RetranscribeGuard::acquire().ok_or_else(|| RETRANSCRIBE_BUSY.to_string())?;
-
     let entry = history_manager
         .get_entry_by_id(id)
         .await
         .map_err(|e| e.to_string())?
         .ok_or_else(|| format!("History entry {} not found", id))?;
+    let options = JobOptions {
+        model,
+        enhance: enhance.unwrap_or(false),
+    };
+    app.try_state::<Arc<MeetingManager>>()
+        .ok_or_else(|| "The transcription queue is not available".to_string())?
+        .retranscribe_entry(&entry, options)
+        .map_err(|e| e.to_string())
+}
+
+/// Transcribe a history entry's recording again and save the new text. Blocks
+/// until done; run by the transcription queue, which makes sure nothing else
+/// changes the model meanwhile.
+pub(crate) fn transcribe_entry(
+    app: &AppHandle,
+    id: i64,
+    model: Option<String>,
+    enhance: bool,
+    cancelled: &dyn Fn() -> bool,
+) -> anyhow::Result<()> {
+    let history_manager = app.state::<Arc<HistoryManager>>();
+    let tm = app.state::<Arc<TranscriptionManager>>();
+    let entry = history_manager
+        .find_entry(id)?
+        .ok_or_else(|| anyhow::anyhow!("History entry {id} not found"))?;
 
     let audio_path = history_manager.get_audio_file_path(&entry.file_name);
     let mut samples = crate::audio_toolkit::read_wav_samples(&audio_path)
-        .map_err(|e| format!("Failed to load audio: {}", e))?;
+        .map_err(|e| anyhow::anyhow!("Failed to load audio: {e}"))?;
 
     if samples.is_empty() {
-        return Err("Recording has no audio samples".to_string());
+        anyhow::bail!("Recording has no audio samples");
     }
 
     // Optional: high-pass + volume normalization for distant voices. Only the
     // copy fed to the model is changed; the recording on disk is untouched.
-    if enhance.unwrap_or(false) {
+    if enhance {
         samples = crate::audio_toolkit::enhance::enhance_speech(&samples);
     }
 
     // `model` overrides the selected model for this re-transcription only.
-    let model = model.filter(|m| !m.is_empty());
-    if model.is_none() {
-        transcription_manager.initiate_model_load();
-    }
+    // With one, a pending reload of the selected model waits until the end, or
+    // a dictation meanwhile would swap the model halfway through.
+    let reload_after = match &model {
+        None => {
+            tm.initiate_model_load();
+            false
+        }
+        Some(m) => {
+            let pending = tm.take_pending_reload();
+            let swap = tm.get_current_model().as_deref() != Some(m.as_str());
+            if swap {
+                if let Err(e) = tm.load_model(m) {
+                    tm.reload_model_on_next_use();
+                    return Err(e);
+                }
+            }
+            pending || swap
+        }
+    };
 
     // Long recordings (meetings) must not be fed to the model in one go: its
     // compute graph grows with the audio length (a 47 min meeting asked for a
     // 127 GB buffer and failed). Transcribe in short windows and join them.
-    let tm = Arc::clone(&transcription_manager);
-    let progress_app = app.clone();
-    let transcription = tauri::async_runtime::spawn_blocking(move || -> anyhow::Result<String> {
-        let override_model = match &model {
-            Some(m) if tm.get_current_model().as_deref() != Some(m.as_str()) => {
-                tm.load_model(m)?;
-                true
-            }
-            _ => false,
+    let transcription = (|| -> anyhow::Result<String> {
+        let mut parts: Vec<String> = Vec::new();
+        let chunks = split_at_quiet_points(&samples);
+        let total = chunks.len();
+        let started = std::time::Instant::now();
+        let emit = |done: usize, parts: &[String]| {
+            let _ = app.emit(
+                "history-retranscribe-progress",
+                RetranscribeProgress {
+                    id,
+                    done,
+                    total,
+                    elapsed_ms: started.elapsed().as_millis() as u64,
+                    text: parts.join(" "),
+                },
+            );
         };
-
-        let result = (|| -> anyhow::Result<String> {
-            let mut parts: Vec<String> = Vec::new();
-            let chunks = split_at_quiet_points(&samples);
-            let total = chunks.len();
-            let started = std::time::Instant::now();
-            let emit = |done: usize, parts: &[String]| {
-                let _ = progress_app.emit(
-                    "history-retranscribe-progress",
-                    RetranscribeProgress {
-                        id,
-                        done,
-                        total,
-                        elapsed_ms: started.elapsed().as_millis() as u64,
-                        text: parts.join(" "),
-                    },
-                );
-            };
-            emit(0, &parts);
-            for (i, chunk) in chunks.into_iter().enumerate() {
-                let text = tm.transcribe(chunk.to_vec())?;
-                let text = text.trim();
-                if !text.is_empty() {
-                    parts.push(text.to_string());
-                }
-                emit(i + 1, &parts);
+        emit(0, &parts);
+        for (i, chunk) in chunks.into_iter().enumerate() {
+            if cancelled() {
+                anyhow::bail!("cancelled");
             }
-            Ok(parts.join(" "))
-        })();
-
-        // Go back to the selected model the next time one is needed.
-        if override_model {
-            tm.reload_model_on_next_use();
+            let text = tm.transcribe(chunk.to_vec())?;
+            let text = text.trim();
+            if !text.is_empty() {
+                parts.push(text.to_string());
+            }
+            emit(i + 1, &parts);
         }
-        result
-    })
-    .await
-    .map_err(|e| format!("Transcription task panicked: {}", e))?
-    .map_err(|e| e.to_string())?;
+        Ok(parts.join(" "))
+    })();
 
+    // Go back to the selected model the next time one is needed.
+    if reload_after {
+        tm.reload_model_on_next_use();
+    }
+    let transcription = transcription?;
+    if cancelled() {
+        anyhow::bail!("cancelled");
+    }
     if transcription.is_empty() {
-        return Err("Recording contains no speech".to_string());
+        anyhow::bail!("Recording contains no speech");
     }
 
-    let processed =
-        process_transcription_output(&app, &transcription, entry.post_process_requested).await;
-    history_manager
-        .update_transcription(
-            id,
-            transcription,
-            processed.post_processed_text,
-            processed.post_process_prompt,
-        )
-        .map(|_| ())
-        .map_err(|e| e.to_string())
+    let processed = tauri::async_runtime::block_on(process_transcription_output(
+        app,
+        &transcription,
+        entry.post_process_requested,
+    ));
+    history_manager.update_transcription(
+        id,
+        transcription,
+        processed.post_processed_text,
+        processed.post_process_prompt,
+    )?;
+    Ok(())
 }
 
 /// Title for an imported file: its name without the extension.

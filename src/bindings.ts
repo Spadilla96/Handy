@@ -977,8 +977,8 @@ async diarizeHistoryEntryWithOptions(id: number, name: string | null, model: str
 },
 /**
  * Redo a saved meeting (speakers and text) from its own recording, with an
- * optional text model and audio enhancement. Returns once the worker is
- * running; the outcome arrives as `meeting-updated` or
+ * optional text model and audio enhancement. Returns once it is queued; the
+ * outcome arrives as `meeting-updated` or
  * `meeting-diarize-failed`.
  */
 async retranscribeMeeting(id: number, model: string | null, enhance: boolean | null) : Promise<Result<null, string>> {
@@ -989,8 +989,18 @@ async retranscribeMeeting(id: number, model: string | null, enhance: boolean | n
     else return { status: "error", error: e  as any };
 }
 },
-async cancelMeetingDiarization() : Promise<void> {
-    return await TAURI_INVOKE("cancel_meeting_diarization");
+/**
+ * Stop a job if it is running, or take it out of the queue.
+ */
+async cancelTranscriptionJob(id: number) : Promise<void> {
+    await TAURI_INVOKE("cancel_transcription_job", { id });
+},
+/**
+ * The transcription queue in order, the running job first. Changes arrive
+ * as `transcription-queue-changed`.
+ */
+async getTranscriptionQueue() : Promise<QueueItem[]> {
+    return await TAURI_INVOKE("get_transcription_queue");
 },
 async getDiarizationJob() : Promise<DiarizationJob | null> {
     return await TAURI_INVOKE("get_diarization_job");
@@ -1148,6 +1158,10 @@ async deleteHistoryEntry(id: number) : Promise<Result<null, string>> {
     else return { status: "error", error: e  as any };
 }
 },
+/**
+ * Queue transcribing a history entry's recording again. Returns once it is
+ * queued; see [`MeetingManager::retranscribe_entry`] for the events.
+ */
 async retryHistoryEntryTranscription(id: number, model: string | null, enhance: boolean | null) : Promise<Result<null, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("retry_history_entry_transcription", { id, model, enhance }) };
@@ -1504,6 +1518,32 @@ remaining_ms: number | null;
  * Speaker-attributed transcript so far, shown live while the rest runs.
  */
 utterances: Utterance[] }
+export type JobKind =
+/**
+ * Turn a history entry's recording into a new meeting.
+ */
+"meeting" |
+/**
+ * Redo a saved meeting from its own recording.
+ */
+"retranscribe_meeting" |
+/**
+ * Redo a history entry's plain text.
+ */
+"text"
+/**
+ * A queued job as the UI sees it. The list is also sent as
+ * `transcription-queue-changed`.
+ */
+export type QueueItem = { id: number; kind: JobKind; history_id: number | null; meeting_id: number | null;
+/**
+ * The user's title; empty if there is none.
+ */
+name: string; recorded_at: number;
+/**
+ * Being processed now; the rest are waiting, in order.
+ */
+running: boolean }
 export type MeetingSavedEvent = { history_id: number; meeting_id: number }
 export type MeetingUpdatedEvent = { meeting_id: number }
 export type DiarizeFailedEvent = { history_id: number | null; meeting_id: number | null; message: string; cancelled: boolean }

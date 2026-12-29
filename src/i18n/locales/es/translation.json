@@ -518,7 +518,6 @@
       "deleteError": "Error al eliminar la entrada. Por favor, intenta de nuevo.",
       "retranscribe": "Re-transcribir",
       "retranscribeError": "No se pudo re-transcribir. Por favor, inténtalo de nuevo.",
-      "retranscribeBusy": "Ya hay otra re-transcripción en curso. Espera a que termine.",
       "retranscribeWithOptions": "Re-transcribir con opciones…",
       "retranscribeModel": "Modelo para esta vez",
       "retranscribeModelCurrent": "Modelo actual",
@@ -535,7 +534,8 @@
       "viewMeeting": "Ver reunión",
       "meetingProcessing": "Procesando como reunión… {{percent}}%. Haz clic para cancelar.",
       "meetingStageDiarizing": "Identificando hablantes…",
-      "meetingBusy": "Ya se está procesando otra grabación como reunión",
+      "meetingQueued": "En espera para procesarse como reunión. Haz clic para quitarla de la cola.",
+      "queued": "En cola",
       "meetingDownloadConfirm": "Para procesar reuniones se necesitan Cohere Transcribe 2 (unos 2.4 GB, si no lo tienes ya) y Nemotron 3 Diarization (unos 107 MB). ¿Descargarlos ahora?",
       "search": "Buscar en transcripciones…",
       "filter": "Filtro",
@@ -882,10 +882,28 @@
       "claudeExcludeHint": "Deja esta reunión fuera de la revisión diaria automática de Claude"
     },
     "errors": {
+      "alreadyQueued": "Esta grabación ya está en la cola.",
+      "interrupted": "Este trabajo se interrumpió varias veces, así que se quitó de la cola.",
       "modelsMissing": "Primero descarga los modelos de reuniones (Handy → Reuniones).",
       "noAudio": "La grabación de esta reunión se eliminó, así que no se puede re-transcribir."
     },
     "howTo": "Graba como siempre (consejo: para llamadas usa la fuente de audio Micrófono + sistema). Luego, en el Historial, haz clic en el icono de personas de esa grabación para procesarla como reunión.",
+    "queue": {
+      "title": "En cola ({{total}})",
+      "added": "Añadida a la cola",
+      "remove": "Quitar de la cola",
+      "stop": "Detener",
+      "transcribing": "Transcribiendo: {{title}}",
+      "kind": {
+        "text": "solo texto",
+        "retranscribe_meeting": "de nuevo"
+      },
+      "waiting": {
+        "meeting": "Se procesará como reunión. En cola (n.º {{position}})",
+        "text": "Se transcribirá de nuevo. En cola (n.º {{position}})",
+        "retranscribe_meeting": "Se transcribirá de nuevo. En cola (n.º {{position}})"
+      }
+    },
     "diarize": {
       "running": "Procesando una reunión… {{percent}}%",
       "cancel": "Cancelar",

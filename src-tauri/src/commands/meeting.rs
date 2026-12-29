@@ -5,6 +5,7 @@ use specta::Type;
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::managers::history::HistoryManager;
+use crate::managers::job_queue::QueueItem;
 use crate::managers::meeting::{
     err_string, DiarizationJob, JobOptions, KnownPerson, Meeting, MeetingManager,
     MeetingModelsStatus, MeetingSummary,
@@ -163,8 +164,8 @@ pub fn set_meeting_claude_excluded(app: AppHandle, id: i64, excluded: bool) -> R
         .map_err(err_string)
 }
 
-/// Start turning a history entry's recording into a meeting. Returns once the
-/// worker is running; the outcome arrives as `meeting-saved` or
+/// Queue a history entry's recording to become a meeting. Returns once it is
+/// queued; the outcome arrives as `meeting-saved` or
 /// `meeting-diarize-failed`.
 #[tauri::command]
 #[specta::specta]
@@ -212,8 +213,8 @@ pub async fn diarize_history_entry_with_options(
 }
 
 /// Redo a saved meeting (speakers and text) from its own recording, with an
-/// optional text model and audio enhancement. Returns once the worker is
-/// running; the outcome arrives as `meeting-updated` or
+/// optional text model and audio enhancement. Returns once it is queued; the
+/// outcome arrives as `meeting-updated` or
 /// `meeting-diarize-failed`.
 #[tauri::command]
 #[specta::specta]
@@ -286,10 +287,19 @@ pub fn get_pending_meeting(app: AppHandle) -> PendingMeeting {
     current_pending_meeting(&app)
 }
 
+/// Stop a job if it is running, or take it out of the queue.
 #[tauri::command]
 #[specta::specta]
-pub fn cancel_meeting_diarization(app: AppHandle) {
-    manager(&app).cancel_diarization();
+pub fn cancel_transcription_job(app: AppHandle, id: i64) {
+    manager(&app).cancel_job(id);
+}
+
+/// The transcription queue in order, the running job first. Changes arrive
+/// as `transcription-queue-changed`.
+#[tauri::command]
+#[specta::specta]
+pub fn get_transcription_queue(app: AppHandle) -> Vec<QueueItem> {
+    manager(&app).queue_items()
 }
 
 #[tauri::command]

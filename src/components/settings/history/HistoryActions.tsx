@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { Loader2, Users } from "lucide-react";
+import { Clock, Loader2, Users } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { useMeetingStore } from "../../../stores/meetingStore";
 import { MeetingTitleDialog } from "./MeetingTitleDialog";
@@ -33,13 +33,19 @@ export const MeetingButton: React.FC<{
   historyId: number;
   /** Whether the user already titled the entry (the meeting inherits it). */
   titled: boolean;
-  disabled?: boolean;
-}> = ({ historyId, titled, disabled }) => {
+}> = ({ historyId, titled }) => {
   const { t } = useTranslation();
   const meetingId = useMeetingStore(
     (state) => state.meetingByHistory[historyId],
   );
-  const job = useMeetingStore((state) => state.job);
+  const item = useMeetingStore((state) =>
+    state.queue.find(
+      (q) => q.kind === "meeting" && q.history_id === historyId,
+    ),
+  );
+  const progress = useMeetingStore((state) =>
+    state.job?.history_id === historyId ? state.job.progress : 0,
+  );
   const models = useMeetingStore((state) => state.models);
   const diarize = useMeetingStore((state) => state.diarize);
   const cancel = useMeetingStore((state) => state.cancel);
@@ -49,15 +55,27 @@ export const MeetingButton: React.FC<{
   const [downloading, setDownloading] = useState(false);
   const [askingTitle, setAskingTitle] = useState(false);
 
-  if (job?.history_id === historyId || downloading) {
+  if (item && !item.running) {
+    return (
+      <IconButton
+        onClick={() => void cancel(item.id)}
+        title={t("settings.history.meetingQueued")}
+        active
+      >
+        <Clock width={15} height={15} />
+      </IconButton>
+    );
+  }
+
+  if (item || downloading) {
     const percent = downloading
       ? models && models.total > 0
         ? Math.round((models.downloaded / models.total) * 100)
         : 0
-      : Math.round((job?.progress ?? 0) * 100);
+      : Math.round(progress * 100);
     return (
       <IconButton
-        onClick={() => !downloading && cancel()}
+        onClick={() => item && void cancel(item.id)}
         title={
           downloading
             ? t("meetings.models.downloading", { percent })
@@ -105,12 +123,7 @@ export const MeetingButton: React.FC<{
     <>
       <IconButton
         onClick={start}
-        disabled={disabled || job !== null}
-        title={
-          job !== null
-            ? t("settings.history.meetingBusy")
-            : t("settings.history.markMeeting")
-        }
+        title={t("settings.history.markMeeting")}
       >
         <Users width={15} height={15} />
       </IconButton>
