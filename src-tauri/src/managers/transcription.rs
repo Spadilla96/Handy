@@ -507,9 +507,7 @@ impl TranscriptionManager {
                 return Ok((engine, BatchLease { id, lease }));
             }
             if !self.engine_leased() {
-                return Err(anyhow::anyhow!(
-                    "Model is not loaded for transcription."
-                ));
+                return Err(anyhow::anyhow!("Model is not loaded for transcription."));
             }
             drop(slot);
             thread::sleep(ENGINE_POLL);
