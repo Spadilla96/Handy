@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 use anyhow::{bail, Context, Result};
 use futures_util::StreamExt;
 use log::{debug, error, info, warn};
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauri::{AppHandle, Emitter, Manager};
@@ -35,7 +35,7 @@ use crate::managers::meeting_transcript::{
 };
 use crate::managers::model::ModelManager;
 use crate::managers::speaker_merge::{self, WindowSpeaker};
-use crate::managers::transcription::TranscriptionManager;
+use crate::managers::transcription::{JobModel, TranscriptionManager};
 use crate::managers::voices::{self, KnownVoice, Recognition, VoiceModel, VoicePrint};
 
 // ---- Models -----------------------------------------------------------------
@@ -248,6 +248,8 @@ pub struct MeetingManager {
     job: Mutex<Option<RunningJob>>,
     /// The running job, of any kind, was asked to stop.
     cancelled: AtomicBool,
+    /// Handy is closing: the running job stays queued for the next time.
+    closing: AtomicBool,
     downloading: Mutex<bool>,
     download_progress: Mutex<(u64, u64)>,
 }
@@ -267,6 +269,7 @@ impl MeetingManager {
             queue_changed: Condvar::new(),
             job: Mutex::new(None),
             cancelled: AtomicBool::new(false),
+            closing: AtomicBool::new(false),
             downloading: Mutex::new(false),
             download_progress: Mutex::new((0, 0)),
         };
@@ -1181,10 +1184,20 @@ impl MeetingManager {
         self.queue.lock().unwrap().items()
     }
 
+    /// Tell the UI to read the queue again. The queue itself isn't sent: two
+    /// threads could deliver an old one last.
     fn emit_queue(&self) {
-        let _ = self
-            .app
-            .emit("transcription-queue-changed", self.queue_items());
+        let _ = self.app.emit("transcription-queue-changed", ());
+    }
+
+    /// Handy is closing: stop the running job without giving it up. It starts
+    /// over the next time, and this start doesn't count against it.
+    pub fn pause_for_exit(&self) {
+        self.closing.store(true, Ordering::Release);
+        self.queue.lock().unwrap().forget_attempt();
+        if let Some(job) = self.job.lock().unwrap().as_ref() {
+            let _ = job.child.lock().unwrap().kill();
+        }
     }
 
     /// History entries whose recording a job still needs.
@@ -1244,15 +1257,22 @@ impl MeetingManager {
             .unwrap_or_else(|_| Err(anyhow::anyhow!("the job crashed")))
         };
         *self.job.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        if result.is_err() && self.closing.load(Ordering::Acquire) {
+            info!("Handy is closing; {label} stays in the queue");
+            return;
+        }
         let cancelled = result.is_err() && self.is_cancelled();
         if result.is_err() {
-            self.discard_copy(spec);
-            if let (JobKind::Meeting, Some(id), false) = (spec.kind, spec.history_id, cancelled) {
-                // It may be past the history limit by now: keep it for a retry.
-                let history = self.app.state::<Arc<HistoryManager>>();
-                if let Err(e) = history.keep_entry(id) {
-                    warn!("Could not keep the recording of {label}: {e:#}");
-                }
+            let kept = if spec.kind == JobKind::Meeting && !cancelled {
+                self.keep_failed_recording(spec)
+            } else {
+                Ok(false)
+            };
+            match kept {
+                // The copy is now the only recording.
+                Ok(true) => {}
+                Ok(false) => self.discard_copy(spec),
+                Err(e) => warn!("Could not keep the recording of {label}: {e:#}"),
             }
         }
         self.queue.lock().unwrap().finish();
@@ -1260,7 +1280,10 @@ impl MeetingManager {
 
         match result {
             Ok(id) => {
-                info!("Finished {label} in {:.0}s", started.elapsed().as_secs_f64());
+                info!(
+                    "Finished {label} in {:.0}s",
+                    started.elapsed().as_secs_f64()
+                );
                 let _ = match (spec.kind, spec.history_id) {
                     (JobKind::Meeting, Some(history_id)) => self.app.emit(
                         "meeting-saved",
@@ -1299,6 +1322,28 @@ impl MeetingManager {
         }
     }
 
+    /// Keep a failed meeting's recording in History for a retry: it may be past
+    /// the history limit by now, or deleted. Returns whether the job's copy of
+    /// the audio is needed for that.
+    fn keep_failed_recording(&self, spec: &JobSpec) -> Result<bool> {
+        let history = self.app.state::<Arc<HistoryManager>>();
+        let Some(entry) = &spec.entry else {
+            return Ok(false);
+        };
+        if history.keep_entry(entry.id)? {
+            return Ok(false);
+        }
+        if !self.audio_available(&spec.file_name) {
+            return Ok(false);
+        }
+        history.restore_entry(HistoryEntry {
+            file_name: spec.file_name.clone(),
+            saved: true,
+            ..entry.clone()
+        })?;
+        Ok(true)
+    }
+
     /// Delete the copy of the recording made for a meeting that won't be.
     fn discard_copy(&self, spec: &JobSpec) {
         if spec.kind == JobKind::Meeting && !spec.file_name.is_empty() {
@@ -1309,6 +1354,10 @@ impl MeetingManager {
     /// Diarize and transcribe a recording, and save the result as a new
     /// meeting or over the one it comes from. Returns the meeting's id.
     fn run_meeting(&self, spec: &JobSpec, label: &str) -> Result<i64> {
+        if let Some(id) = self.meeting_with_audio(&spec.file_name)? {
+            // Handy died between saving the meeting and leaving the queue.
+            return Ok(id);
+        }
         let asr_model = self.check_models(spec.model.as_deref())?;
         let worker = self.worker_path()?;
         let file_name = match spec.meeting_id {
@@ -1370,8 +1419,7 @@ impl MeetingManager {
                 warn!("Could not recognise the voices of {label}: {e:#}");
                 Vec::new()
             });
-        let utterances =
-            self.transcribe_meeting(&wav_path, &asr_model, &segments, spec.enhance)?;
+        let utterances = self.transcribe_meeting(&wav_path, &asr_model, &segments, spec.enhance)?;
         if self.is_cancelled() {
             bail!("cancelled");
         }
@@ -1455,9 +1503,9 @@ impl MeetingManager {
         }
     }
 
-    /// Whether the running job was asked to stop.
+    /// Whether the running job has to stop.
     fn is_cancelled(&self) -> bool {
-        self.cancelled.load(Ordering::Acquire)
+        self.cancelled.load(Ordering::Acquire) || self.closing.load(Ordering::Acquire)
     }
 
     /// Start the worker on a recording: diarization only, its own ASR is
@@ -1616,60 +1664,45 @@ impl MeetingManager {
             .state::<Arc<TranscriptionManager>>()
             .inner()
             .clone();
-        // The previous job may have left the reload of the dictation model
-        // pending; a dictation now would trigger it and swap the model under
-        // this meeting. It is asked for again at the end.
-        let reload_pending = tm.take_pending_reload();
-        let swapped = tm.get_current_model().as_deref() != Some(model_id);
-        if swapped {
-            if let Err(e) = tm.load_model(model_id) {
-                tm.reload_model_on_next_use();
-                return Err(e);
+        let mut model = JobModel::new(tm.clone(), model_id);
+        model.ready()?;
+        let chunks = split_at_quiet_points(&samples);
+        let total = chunks.len().max(1);
+        let started = Instant::now();
+        let mut timed: Vec<TimedSegment> = Vec::new();
+        let mut offset = 0usize;
+        let mut base = DIAR_PROGRESS_SHARE;
+        self.update_job(|j| {
+            base = j.progress.max(DIAR_PROGRESS_SHARE);
+            j.stage = STAGE_TRANSCRIBING.to_string();
+            j.progress = base;
+            j.total = total as u32;
+        });
+        for (i, chunk) in chunks.into_iter().enumerate() {
+            if self.is_cancelled() {
+                bail!("cancelled");
             }
-        }
-        let result = (|| -> Result<Vec<Utterance>> {
-            let chunks = split_at_quiet_points(&samples);
-            let total = chunks.len().max(1);
-            let started = Instant::now();
-            let mut timed: Vec<TimedSegment> = Vec::new();
-            let mut offset = 0usize;
-            let mut base = DIAR_PROGRESS_SHARE;
+            model.ready()?;
+            let shift = offset as f64 / 16_000.0;
+            timed.extend(
+                tm.transcribe_timed(chunk)?
+                    .into_iter()
+                    .map(|s| s.shifted(shift)),
+            );
+            offset += chunk.len();
+            let done = i + 1;
+            let fraction = done as f64 / total as f64;
+            let progress = base + (1.0 - base) * fraction;
+            let per_chunk = started.elapsed().as_millis() as u64 / done as u64;
+            let utterances = build_utterances(&attribute_all(&timed, segments));
             self.update_job(|j| {
-                base = j.progress.max(DIAR_PROGRESS_SHARE);
-                j.stage = STAGE_TRANSCRIBING.to_string();
-                j.progress = base;
-                j.total = total as u32;
+                j.progress = progress.min(0.99);
+                j.done = done as u32;
+                j.remaining_ms = Some(per_chunk * (total - done) as u64);
+                j.utterances = utterances;
             });
-            for (i, chunk) in chunks.into_iter().enumerate() {
-                if self.is_cancelled() {
-                    bail!("cancelled");
-                }
-                let shift = offset as f64 / 16_000.0;
-                timed.extend(
-                    tm.transcribe_timed(chunk)?
-                        .into_iter()
-                        .map(|s| s.shifted(shift)),
-                );
-                offset += chunk.len();
-                let done = i + 1;
-                let fraction = done as f64 / total as f64;
-                let progress = base + (1.0 - base) * fraction;
-                let per_chunk = started.elapsed().as_millis() as u64 / done as u64;
-                let utterances = build_utterances(&attribute_all(&timed, segments));
-                self.update_job(|j| {
-                    j.progress = progress.min(0.99);
-                    j.done = done as u32;
-                    j.remaining_ms = Some(per_chunk * (total - done) as u64);
-                    j.utterances = utterances;
-                });
-            }
-            Ok(build_utterances(&attribute_all(&timed, segments)))
-        })();
-        // Go back to the user's dictation model the next time one is needed.
-        if swapped || reload_pending {
-            tm.reload_model_on_next_use();
         }
-        result
+        Ok(build_utterances(&attribute_all(&timed, segments)))
     }
 
     /// Follow the worker's JSONL until it exits, forwarding progress between
@@ -1722,6 +1755,21 @@ impl MeetingManager {
             job.info.clone()
         };
         let _ = self.app.emit("meeting-diarize-progress", info);
+    }
+
+    /// The saved meeting that owns a recording file, if any.
+    fn meeting_with_audio(&self, file_name: &str) -> Result<Option<i64>> {
+        if file_name.is_empty() {
+            return Ok(None);
+        }
+        Ok(self
+            .conn()?
+            .query_row(
+                "SELECT id FROM meetings WHERE file_name = ?1",
+                params![file_name],
+                |r| r.get(0),
+            )
+            .optional()?)
     }
 
     /// The recording file of a saved meeting ("" once deleted).

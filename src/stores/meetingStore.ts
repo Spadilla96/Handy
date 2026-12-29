@@ -59,6 +59,7 @@ interface MeetingStore {
   initialize: () => Promise<void>;
   refreshMeetings: () => Promise<void>;
   refreshModels: () => Promise<void>;
+  refreshQueue: () => Promise<void>;
   downloadModels: () => Promise<boolean>;
   diarize: (historyId: number, options?: MeetingStartOptions) => Promise<void>;
   retranscribe: (
@@ -103,9 +104,7 @@ export const useMeetingStore = create<MeetingStore>()((set, get) => ({
     listen<DiarizationJob>("meeting-diarize-progress", (event) =>
       set({ job: event.payload }),
     );
-    listen<QueueItem[]>("transcription-queue-changed", (event) =>
-      set({ queue: event.payload }),
-    );
+    listen("transcription-queue-changed", () => get().refreshQueue());
     listen<MeetingSavedEvent>("meeting-saved", async (event) => {
       set({ job: null });
       await get().refreshMeetings();
@@ -147,13 +146,13 @@ export const useMeetingStore = create<MeetingStore>()((set, get) => ({
       );
     });
 
-    const [job, queue] = await Promise.all([
-      commands.getDiarizationJob(),
-      commands.getTranscriptionQueue(),
+    // Set at once: a job that ends meanwhile must not come back.
+    set({ job: await commands.getDiarizationJob() });
+    await Promise.all([
+      get().refreshQueue(),
       get().refreshMeetings(),
       get().refreshModels(),
     ]);
-    set({ job, queue });
   },
 
   refreshMeetings: async () => {
@@ -165,6 +164,10 @@ export const useMeetingStore = create<MeetingStore>()((set, get) => ({
 
   refreshModels: async () => {
     set({ models: await commands.getMeetingModelsStatus() });
+  },
+
+  refreshQueue: async () => {
+    set({ queue: await commands.getTranscriptionQueue() });
   },
 
   downloadModels: async () => {
@@ -212,9 +215,8 @@ export const useMeetingStore = create<MeetingStore>()((set, get) => ({
   },
 
   announceQueued: async (isJob) => {
-    const queue = await commands.getTranscriptionQueue();
-    set({ queue });
-    if (queue.findIndex(isJob) > 0) {
+    await get().refreshQueue();
+    if (get().queue.findIndex(isJob) > 0) {
       toast.success(i18n.t("meetings.queue.added"));
     }
   },

@@ -39,9 +39,7 @@ export const MeetingButton: React.FC<{
     (state) => state.meetingByHistory[historyId],
   );
   const item = useMeetingStore((state) =>
-    state.queue.find(
-      (q) => q.kind === "meeting" && q.history_id === historyId,
-    ),
+    state.queue.find((q) => q.kind === "meeting" && q.history_id === historyId),
   );
   const progress = useMeetingStore((state) =>
     state.job?.history_id === historyId ? state.job.progress : 0,
@@ -121,10 +119,7 @@ export const MeetingButton: React.FC<{
 
   return (
     <>
-      <IconButton
-        onClick={start}
-        title={t("settings.history.markMeeting")}
-      >
+      <IconButton onClick={start} title={t("settings.history.markMeeting")}>
         <Users width={15} height={15} />
       </IconButton>
       {askingTitle && (

@@ -77,10 +77,7 @@ export const MeetingQueue: React.FC = () => {
                     {t(`meetings.queue.kind.${item.kind}`)}
                   </span>
                 )}
-                <RemoveButton
-                  id={item.id}
-                  label={t("meetings.queue.remove")}
-                />
+                <RemoveButton id={item.id} label={t("meetings.queue.remove")} />
               </li>
             ))}
           </ol>

@@ -416,16 +416,53 @@ impl HistoryManager {
         }
     }
 
-    /// Mark an entry as saved, out of reach of the automatic cleanup.
-    pub fn keep_entry(&self, id: i64) -> Result<()> {
+    /// Mark an entry as saved, out of reach of the automatic cleanup. Returns
+    /// false if it no longer exists.
+    pub fn keep_entry(&self, id: i64) -> Result<bool> {
         self.get_connection()?.execute(
             "UPDATE transcription_history SET saved = 1 WHERE id = ?1",
             params![id],
         )?;
-        if let Some(entry) = self.find_entry(id)? {
-            if let Err(e) = (HistoryUpdatePayload::Updated { entry }).emit(&self.app_handle) {
-                error!("Failed to emit history-updated event: {}", e);
-            }
+        let Some(entry) = self.find_entry(id)? else {
+            return Ok(false);
+        };
+        if let Err(e) = (HistoryUpdatePayload::Updated { entry }).emit(&self.app_handle) {
+            error!("Failed to emit history-updated event: {}", e);
+        }
+        Ok(true)
+    }
+
+    /// Bring back a deleted entry, dated and titled as it was, with a new id.
+    pub fn restore_entry(&self, entry: HistoryEntry) -> Result<()> {
+        let conn = self.get_connection()?;
+        conn.execute(
+            "INSERT INTO transcription_history (
+                file_name,
+                timestamp,
+                saved,
+                title,
+                transcription_text,
+                post_processed_text,
+                post_process_prompt,
+                post_process_requested
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                entry.file_name,
+                entry.timestamp,
+                entry.saved,
+                entry.title,
+                entry.transcription_text,
+                entry.post_processed_text,
+                entry.post_process_prompt,
+                entry.post_process_requested
+            ],
+        )?;
+        let entry = HistoryEntry {
+            id: conn.last_insert_rowid(),
+            ..entry
+        };
+        if let Err(e) = (HistoryUpdatePayload::Added { entry }).emit(&self.app_handle) {
+            error!("Failed to emit history-updated event: {}", e);
         }
         Ok(())
     }

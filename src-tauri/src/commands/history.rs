@@ -3,7 +3,7 @@ use crate::managers::{
     history::{user_title, HistoryEntry, HistoryManager, PaginatedHistory},
     job_queue::JobKind,
     meeting::{JobOptions, MeetingManager},
-    transcription::TranscriptionManager,
+    transcription::{JobModel, TranscriptionManager},
 };
 use serde::Serialize;
 use std::sync::Arc;
@@ -89,9 +89,7 @@ pub async fn delete_history_entry(
 ) -> Result<(), String> {
     // A meeting being made from it goes on: it has its own copy of the audio.
     if let Some(meetings) = app.try_state::<Arc<MeetingManager>>() {
-        meetings.remove_waiting(|j| {
-            j.spec.kind == JobKind::Text && j.spec.history_id == Some(id)
-        });
+        meetings.remove_waiting(|j| j.spec.kind == JobKind::Text && j.spec.history_id == Some(id));
     }
     history_manager
         .delete_entry(id)
@@ -156,25 +154,8 @@ pub(crate) fn transcribe_entry(
     }
 
     // `model` overrides the selected model for this re-transcription only.
-    // With one, a pending reload of the selected model waits until the end, or
-    // a dictation meanwhile would swap the model halfway through.
-    let reload_after = match &model {
-        None => {
-            tm.initiate_model_load();
-            false
-        }
-        Some(m) => {
-            let pending = tm.take_pending_reload();
-            let swap = tm.get_current_model().as_deref() != Some(m.as_str());
-            if swap {
-                if let Err(e) = tm.load_model(m) {
-                    tm.reload_model_on_next_use();
-                    return Err(e);
-                }
-            }
-            pending || swap
-        }
-    };
+    let model = model.unwrap_or_else(|| crate::settings::get_settings(app).selected_model);
+    let mut model = JobModel::new(tm.inner().clone(), &model);
 
     // Long recordings (meetings) must not be fed to the model in one go: its
     // compute graph grows with the audio length (a 47 min meeting asked for a
@@ -201,6 +182,7 @@ pub(crate) fn transcribe_entry(
             if cancelled() {
                 anyhow::bail!("cancelled");
             }
+            model.ready()?;
             let text = tm.transcribe(chunk.to_vec())?;
             let text = text.trim();
             if !text.is_empty() {
@@ -211,10 +193,7 @@ pub(crate) fn transcribe_entry(
         Ok(parts.join(" "))
     })();
 
-    // Go back to the selected model the next time one is needed.
-    if reload_after {
-        tm.reload_model_on_next_use();
-    }
+    drop(model);
     let transcription = transcription?;
     if cancelled() {
         anyhow::bail!("cancelled");

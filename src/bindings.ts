@@ -996,8 +996,8 @@ async cancelTranscriptionJob(id: number) : Promise<void> {
     await TAURI_INVOKE("cancel_transcription_job", { id });
 },
 /**
- * The transcription queue in order, the running job first. Changes arrive
- * as `transcription-queue-changed`.
+ * The transcription queue in order, the running job first. Changes are
+ * announced by `transcription-queue-changed`.
  */
 async getTranscriptionQueue() : Promise<QueueItem[]> {
     return await TAURI_INVOKE("get_transcription_queue");
@@ -1532,8 +1532,7 @@ export type JobKind =
  */
 "text"
 /**
- * A queued job as the UI sees it. The list is also sent as
- * `transcription-queue-changed`.
+ * A queued job as the UI sees it.
  */
 export type QueueItem = { id: number; kind: JobKind; history_id: number | null; meeting_id: number | null;
 /**

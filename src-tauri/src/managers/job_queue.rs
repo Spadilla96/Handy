@@ -66,8 +66,7 @@ pub struct QueuedJob {
     pub spec: JobSpec,
 }
 
-/// A queued job as the UI sees it. The list is also sent as
-/// `transcription-queue-changed`.
+/// A queued job as the UI sees it.
 #[derive(Clone, Debug, Serialize, Type)]
 pub struct QueueItem {
     pub id: i64,
@@ -119,7 +118,8 @@ impl JobQueue {
         Ok(queue)
     }
 
-    pub fn is_empty(&self) -> bool {
+    #[cfg(test)]
+    fn is_empty(&self) -> bool {
         self.jobs.is_empty()
     }
 
@@ -160,6 +160,21 @@ impl JobQueue {
         }
         self.running = true;
         Some(job.clone())
+    }
+
+    /// Handy is closing in the middle of the running job: don't count it as an
+    /// attempt.
+    pub fn forget_attempt(&mut self) {
+        let Some(job) = self.jobs.front_mut().filter(|_| self.running) else {
+            return;
+        };
+        job.attempts = job.attempts.saturating_sub(1);
+        if let Err(e) = self.conn.execute(
+            "UPDATE transcription_queue SET attempts = ?1 WHERE id = ?2",
+            params![job.attempts, job.id],
+        ) {
+            warn!("Could not pause queued job {}: {e}", job.id);
+        }
     }
 
     /// The running job ended, however it did.
@@ -325,6 +340,20 @@ mod tests {
         drop(q);
 
         assert_eq!(open().history_ids(), [2]);
+    }
+
+    #[test]
+    fn closing_handy_is_not_an_attempt() {
+        let dir = tempfile::tempdir().unwrap();
+        let open = || JobQueue::open(Connection::open(dir.path().join("q.db")).unwrap()).unwrap();
+        let mut q = open();
+        q.push(spec(JobKind::Meeting, 1)).unwrap();
+        // Nothing running: nothing to forget.
+        q.forget_attempt();
+        q.start_next().unwrap();
+        q.forget_attempt();
+        drop(q);
+        assert_eq!(open().start_next().unwrap().attempts, 1);
     }
 
     #[test]

@@ -294,8 +294,8 @@ pub fn cancel_transcription_job(app: AppHandle, id: i64) {
     manager(&app).cancel_job(id);
 }
 
-/// The transcription queue in order, the running job first. Changes arrive
-/// as `transcription-queue-changed`.
+/// The transcription queue in order, the running job first. Changes are
+/// announced by `transcription-queue-changed`.
 #[tauri::command]
 #[specta::specta]
 pub fn get_transcription_queue(app: AppHandle) -> Vec<QueueItem> {

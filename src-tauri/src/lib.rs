@@ -1181,6 +1181,10 @@ pub fn run(cli_args: CliArgs) {
         }
         // Teardown transcribe.cpp before exit
         tauri::RunEvent::Exit => {
+            // First, so that losing the model doesn't look like a failed job.
+            if let Some(meetings) = app.try_state::<Arc<managers::meeting::MeetingManager>>() {
+                meetings.pause_for_exit();
+            }
             if let Some(tm) = app.try_state::<Arc<TranscriptionManager>>() {
                 let _ = tm.unload_model();
             }

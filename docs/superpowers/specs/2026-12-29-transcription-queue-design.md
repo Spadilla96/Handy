@@ -15,10 +15,11 @@
 **Diseño**
 
 1. Entran las reuniones (Historial, grabaciones marcadas, importados) y las re-transcripciones, de reuniones y normales.
-2. Al abrir Handy la cola sigue; el trabajo que quedó a medias empieza de nuevo. Si uno se interrumpe 3 veces se da por fallido, para que no cierre Handy una y otra vez.
+2. Al abrir Handy la cola sigue; el trabajo que quedó a medias empieza de nuevo. Si uno se corta 3 veces sin que Handy se cierre bien se da por fallido, para que no cierre Handy una y otra vez.
 3. Una reunión en espera guarda su propia copia del audio. La limpieza automática no borra grabaciones ni audios de reuniones que estén en cola.
-4. Un fallo avisa y deja paso al siguiente. La grabación de una reunión fallida queda guardada (estrella) en el Historial.
+4. Un fallo avisa y deja paso al siguiente. La grabación de una reunión fallida queda guardada (estrella) en el Historial, aunque se hubiera borrado de ahí.
 5. La misma grabación no entra dos veces para el mismo trabajo.
 6. Reuniones muestra "En cola (n)" con ✕ por elemento. Historial muestra "En cola (n.º k)" y permite quitarlo.
 7. Cambiar el título de una grabación en cola cambia el de la reunión.
-8. Borrar una reunión o su audio, o una entrada del Historial, quita sus re-transcripciones en espera.
+8. El dictado comparte el motor con la cola y va primero: espera al fragmento en curso (hasta 60 s de audio) y usa el modelo que esté cargado.
+9. Borrar una reunión o su audio, o una entrada del Historial, quita sus re-transcripciones en espera.

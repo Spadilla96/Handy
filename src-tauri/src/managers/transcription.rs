@@ -38,6 +38,8 @@ use transcribe_rs::{
 
 const STREAM_PERF_LOG_INTERVAL: Duration = Duration::from_secs(5);
 const STREAM_FINALIZE_REPLY_TIMEOUT: Duration = Duration::from_secs(30);
+/// How often to look again for an engine that is in use.
+const ENGINE_POLL: Duration = Duration::from_millis(20);
 
 fn panic_payload_message(payload: &(dyn std::any::Any + Send)) -> String {
     if let Some(message) = payload.downcast_ref::<&str>() {
@@ -277,6 +279,93 @@ pub struct TranscriptionManager {
     /// `is_model_loaded()` consults this so the model still reports "loaded"
     /// while the worker holds it.
     active_engine_lease: Arc<AtomicU64>,
+    /// Nonzero while a batch transcription has the engine. Like the streaming
+    /// lease, the model still counts as loaded.
+    batch_lease: Arc<AtomicU64>,
+    /// Batch transcriptions waiting for the engine. Queued jobs let them pass
+    /// between chunks; see [`JobModel::ready`].
+    engine_waiters: Arc<AtomicU64>,
+}
+
+/// Ends a batch transcription's hold on the engine, however it ends.
+struct BatchLease {
+    id: u64,
+    lease: Arc<AtomicU64>,
+}
+
+impl Drop for BatchLease {
+    fn drop(&mut self) {
+        // By id: the next one may have taken the returned engine already.
+        let _ = self
+            .lease
+            .compare_exchange(self.id, 0, Ordering::AcqRel, Ordering::Acquire);
+    }
+}
+
+/// Counts a caller as waiting for the engine while it exists.
+struct EngineWaiter(Arc<AtomicU64>);
+
+impl EngineWaiter {
+    fn new(waiters: &Arc<AtomicU64>) -> Self {
+        waiters.fetch_add(1, Ordering::AcqRel);
+        Self(Arc::clone(waiters))
+    }
+}
+
+impl Drop for EngineWaiter {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// The model a queued job transcribes with. Dictations share the engine and
+/// may use, swap or unload it between the job's chunks, so the job calls
+/// [`Self::ready`] before each one. When dropped, the user's own model is
+/// asked back for the next use.
+pub struct JobModel {
+    tm: Arc<TranscriptionManager>,
+    id: String,
+    loaded: bool,
+    reload_pending: bool,
+}
+
+impl JobModel {
+    pub fn new(tm: Arc<TranscriptionManager>, id: &str) -> Self {
+        Self {
+            tm,
+            id: id.to_string(),
+            loaded: false,
+            reload_pending: false,
+        }
+    }
+
+    /// Let waiting dictations go first, then make sure the job's model is the
+    /// loaded one.
+    pub fn ready(&mut self) -> Result<()> {
+        while self.tm.engine_waiters.load(Ordering::Acquire) > 0 {
+            thread::sleep(ENGINE_POLL);
+        }
+        // Held back until the end: a dictation would act on it and swap the
+        // model under the job.
+        self.reload_pending |= self
+            .tm
+            .reload_model_on_next_use
+            .swap(false, Ordering::AcqRel);
+        if self.tm.ensure_model(&self.id)? {
+            self.loaded = true;
+            self.reload_pending = false;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for JobModel {
+    fn drop(&mut self) {
+        let selected = get_settings(&self.tm.app_handle).selected_model;
+        if self.reload_pending || (self.loaded && self.id != selected) {
+            self.tm.reload_model_on_next_use();
+        }
+    }
 }
 
 impl TranscriptionManager {
@@ -297,6 +386,8 @@ impl TranscriptionManager {
             next_stream_worker_id: Arc::new(AtomicU64::new(1)),
             active_stream_worker: Arc::new(AtomicU64::new(0)),
             active_engine_lease: Arc::new(AtomicU64::new(0)),
+            batch_lease: Arc::new(AtomicU64::new(0)),
+            engine_waiters: Arc::new(AtomicU64::new(0)),
         };
 
         // Start the idle watcher
@@ -382,9 +473,62 @@ impl TranscriptionManager {
     }
 
     pub fn is_model_loaded(&self) -> bool {
-        // The engine may be leased out to the streaming worker (taken out of
-        // the mutex). It's still loaded, just in use, so report true.
-        self.lock_engine().is_some() || self.active_engine_lease.load(Ordering::Acquire) != 0
+        // The engine may be leased out to the streaming worker or a batch
+        // transcription (taken out of the mutex). It's still loaded, just in
+        // use, so report true.
+        let slot = self.lock_engine();
+        slot.is_some() || self.engine_leased()
+    }
+
+    /// Read it with the engine locked: whoever has the engine gives it back
+    /// before ending the lease, so no engine and no lease means no model.
+    fn engine_leased(&self) -> bool {
+        self.active_engine_lease.load(Ordering::Acquire) != 0
+            || self.batch_lease.load(Ordering::Acquire) != 0
+    }
+
+    /// Take the engine for a batch transcription, waiting for a model load or
+    /// for whoever is using it. Give it back with `return_engine` before
+    /// dropping the lease.
+    fn acquire_engine(&self) -> Result<(LoadedEngine, BatchLease)> {
+        let _waiter = EngineWaiter::new(&self.engine_waiters);
+        loop {
+            {
+                let mut is_loading = self.is_loading.lock().unwrap();
+                while *is_loading {
+                    is_loading = self.loading_condvar.wait(is_loading).unwrap();
+                }
+            }
+            let mut slot = self.lock_engine();
+            if let Some(engine) = slot.take() {
+                let id = self.next_stream_worker_id.fetch_add(1, Ordering::Relaxed);
+                self.batch_lease.store(id, Ordering::Release);
+                let lease = Arc::clone(&self.batch_lease);
+                return Ok((engine, BatchLease { id, lease }));
+            }
+            if !self.engine_leased() {
+                return Err(anyhow::anyhow!(
+                    "Model is not loaded for transcription."
+                ));
+            }
+            drop(slot);
+            thread::sleep(ENGINE_POLL);
+        }
+    }
+
+    /// Load `model_id` unless it is the loaded one. Returns whether it had to.
+    fn ensure_model(&self, model_id: &str) -> Result<bool> {
+        let _loading = loop {
+            match self.try_start_loading() {
+                Some(guard) => break guard,
+                None => thread::sleep(ENGINE_POLL),
+            }
+        };
+        if self.get_current_model().as_deref() == Some(model_id) && self.is_model_loaded() {
+            return Ok(false);
+        }
+        self.load_model(model_id)?;
+        Ok(true)
     }
 
     /// Accelerator changes should not disturb the current transcription. Mark
@@ -392,12 +536,6 @@ impl TranscriptionManager {
     /// latest settings.
     pub fn reload_model_on_next_use(&self) {
         self.reload_model_on_next_use.store(true, Ordering::Release);
-    }
-
-    /// Withdraw a pending [`Self::reload_model_on_next_use`], if any, and say
-    /// whether there was one.
-    pub fn take_pending_reload(&self) -> bool {
-        self.reload_model_on_next_use.swap(false, Ordering::AcqRel)
     }
 
     /// Atomically check whether a model load is in progress and, if not, mark
@@ -1225,19 +1363,11 @@ impl TranscriptionManager {
             return Ok(String::new());
         }
 
-        // Check if model is loaded, if not try to load it
-        {
-            // If the model is loading, wait for it to complete.
-            let mut is_loading = self.is_loading.lock().unwrap();
-            while *is_loading {
-                is_loading = self.loading_condvar.wait(is_loading).unwrap();
-            }
-
-            let engine_guard = self.lock_engine();
-            if engine_guard.is_none() {
-                return Err(anyhow::anyhow!("Model is not loaded for transcription."));
-            }
-        }
+        // Take the engine out so we own it during transcription, waiting if the
+        // model is loading or in use by a queued job. If the engine panics, we
+        // simply don't put it back (effectively unloading it) instead of
+        // poisoning the mutex.
+        let (mut engine, _lease) = self.acquire_engine()?;
 
         // Get current settings for configuration
         let settings = get_settings(&self.app_handle);
@@ -1281,23 +1411,6 @@ impl TranscriptionManager {
         // We use catch_unwind to prevent engine panics from poisoning the mutex,
         // which would make the app hang indefinitely on subsequent operations.
         let (result, output_language, model_languages) = {
-            let mut engine_guard = self.lock_engine();
-
-            // Take the engine out so we own it during transcription.
-            // If the engine panics, we simply don't put it back (effectively unloading it)
-            // instead of poisoning the mutex.
-            let mut engine = match engine_guard.take() {
-                Some(e) => e,
-                None => {
-                    return Err(anyhow::anyhow!(
-                        "Model failed to load after auto-load attempt. Please check your model settings."
-                    ));
-                }
-            };
-
-            // Release the lock before transcribing — no mutex held during the engine call
-            drop(engine_guard);
-
             // Probe live transcribe-cpp capabilities once (cheap GGUF-metadata
             // reads); the loaded session is the source of truth, not the
             // ModelManager copy. The whisper run extension is kind-tagged, so
@@ -1588,12 +1701,7 @@ impl TranscriptionManager {
         if audio.is_empty() {
             return Ok(Vec::new());
         }
-        {
-            let mut is_loading = self.is_loading.lock().unwrap();
-            while *is_loading {
-                is_loading = self.loading_condvar.wait(is_loading).unwrap();
-            }
-        }
+        let (mut engine, _lease) = self.acquire_engine()?;
 
         let settings = get_settings(&self.app_handle);
         let active_model = self
@@ -1601,11 +1709,6 @@ impl TranscriptionManager {
             .ok_or_else(|| anyhow::anyhow!("Model is not loaded for transcription."))?;
         let validated_language =
             effective_language_for_model(&settings, self.model_manager.as_ref(), &active_model);
-
-        let mut engine = self
-            .lock_engine()
-            .take()
-            .ok_or_else(|| anyhow::anyhow!("Model is not loaded for transcription."))?;
 
         let result = catch_unwind(AssertUnwindSafe(|| -> Result<Vec<TimedSegment>> {
             let LoadedEngine::TranscribeCpp(session) = &mut engine else {
