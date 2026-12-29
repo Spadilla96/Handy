@@ -139,7 +139,7 @@ pub fn is_person_name(name: &str) -> bool {
     folded.chars().any(char::is_alphabetic) && !NOT_PEOPLE.contains(&first)
 }
 
-fn similarity(a: &[f32], b: &[f32]) -> f32 {
+pub fn similarity(a: &[f32], b: &[f32]) -> f32 {
     a.iter().zip(b).map(|(x, y)| x * y).sum()
 }
 
@@ -191,7 +191,7 @@ pub fn from_blob(blob: &[u8]) -> Vec<f32> {
 }
 
 /// Scale to unit length; `None` for a vector without direction.
-fn normalized(mut v: Vec<f32>) -> Option<Vec<f32>> {
+pub fn normalized(mut v: Vec<f32>) -> Option<Vec<f32>> {
     let norm = v.iter().map(|x| x * x).sum::<f32>().sqrt();
     if !norm.is_finite() || norm <= f32::EPSILON {
         return None;

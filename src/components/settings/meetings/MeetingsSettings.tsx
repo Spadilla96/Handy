@@ -141,6 +141,14 @@ const SPEAKER_BORDERS = [
   "border-lime-400",
   "border-cyan-400",
   "border-orange-400",
+  "border-violet-400",
+  "border-teal-400",
+  "border-yellow-400",
+  "border-pink-400",
+  "border-indigo-400",
+  "border-green-400",
+  "border-red-400",
+  "border-blue-400",
 ];
 const speakerBorder = (speaker: number) =>
   speaker > 0

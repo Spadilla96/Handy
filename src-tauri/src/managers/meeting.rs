@@ -11,7 +11,7 @@
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStdout, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -29,6 +29,7 @@ use crate::managers::meeting_transcript::{
     attribute_all, build_utterances, SpeakerSegment, TimedSegment,
 };
 use crate::managers::model::ModelManager;
+use crate::managers::speaker_merge::{self, WindowSpeaker};
 use crate::managers::transcription::TranscriptionManager;
 use crate::managers::voices::{self, KnownVoice, Recognition, VoiceModel, VoicePrint};
 
@@ -73,6 +74,8 @@ const MEETING_ASR_MODELS: [&str; 3] = [
 
 /// Share of the progress bar given to diarization; transcription is the rest.
 const DIAR_PROGRESS_SHARE: f64 = 0.1;
+/// Reached by a crowded meeting, which is diarized a second time in windows.
+const WINDOWS_PROGRESS_SHARE: f64 = 0.2;
 
 #[derive(Clone, Debug, Serialize, Type)]
 pub struct MeetingModelsStatus {
@@ -1135,34 +1138,13 @@ impl MeetingManager {
             }
         };
 
-        // Diarization only: the worker's own ASR is skipped.
-        let mut cmd = Command::new(&worker);
-        cmd.arg("--diar-model")
-            .arg(self.model_path(&DIAR_MODEL))
-            .arg("--backend")
-            .arg("vulkan")
-            .arg("--diar-preset")
-            .arg("offline")
-            .arg("--wav")
-            .arg(&wav_path)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        #[cfg(target_os = "windows")]
-        {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            cmd.creation_flags(CREATE_NO_WINDOW);
-        }
-        let mut child = match cmd.spawn() {
+        let (child, stdout) = match self.spawn_worker(&worker, &wav_path) {
             Ok(c) => c,
             Err(e) => {
                 discard(&wav_path);
-                return Err(e).context("starting the meeting worker");
+                return Err(e);
             }
         };
-        let stdout = child.stdout.take().context("worker stdout")?;
-        let stderr = child.stderr.take().context("worker stderr")?;
         let child = Arc::new(Mutex::new(child));
 
         let info = DiarizationJob {
@@ -1199,18 +1181,11 @@ impl MeetingManager {
             options.enhance
         );
 
-        // Worker diagnostics go to Handy's log.
-        std::thread::spawn(move || {
-            for line in BufReader::new(stderr).lines().map_while(|l| l.ok()) {
-                debug!("[meeting-worker] {line}");
-            }
-        });
-
         let manager = self.clone();
         std::thread::spawn(move || {
             let _retranscribe_guard = retranscribe_guard;
             let started = Instant::now();
-            let segments = manager.read_worker_output(stdout, duration);
+            let segments = manager.read_worker_output(stdout, duration, (0.0, DIAR_PROGRESS_SHARE));
             {
                 let mut child = child.lock().unwrap();
                 let _ = child.kill();
@@ -1218,6 +1193,7 @@ impl MeetingManager {
             }
             let mut heard = Vec::new();
             let outcome = segments.and_then(|segments| {
+                let segments = manager.split_crowded(&worker, &wav_path, segments, duration)?;
                 info!(
                     "Diarized {label} into {} segments in {:.0}s; transcribing",
                     segments.len(),
@@ -1338,6 +1314,141 @@ impl MeetingManager {
             .unwrap_or(true)
     }
 
+    /// Start the worker on a recording: diarization only, its own ASR is
+    /// skipped. Its diagnostics go to Handy's log.
+    fn spawn_worker(&self, worker: &Path, wav_path: &Path) -> Result<(Child, ChildStdout)> {
+        let mut cmd = Command::new(worker);
+        cmd.arg("--diar-model")
+            .arg(self.model_path(&DIAR_MODEL))
+            .arg("--backend")
+            .arg("vulkan")
+            .arg("--diar-preset")
+            .arg("offline")
+            .arg("--wav")
+            .arg(wav_path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+        let mut child = cmd.spawn().context("starting the meeting worker")?;
+        let stdout = child.stdout.take().context("worker stdout")?;
+        let stderr = child.stderr.take().context("worker stderr")?;
+        std::thread::spawn(move || {
+            for line in BufReader::new(stderr).lines().map_while(|l| l.ok()) {
+                debug!("[meeting-worker] {line}");
+            }
+        });
+        Ok((child, stdout))
+    }
+
+    /// When the diarizer used all its speakers there may be more people:
+    /// diarize again in windows. Without the voice model, or if that fails,
+    /// the first result stays.
+    fn split_crowded(
+        &self,
+        worker: &Path,
+        wav_path: &Path,
+        segments: Vec<SpeakerSegment>,
+        duration: f64,
+    ) -> Result<Vec<SpeakerSegment>> {
+        let windows = speaker_merge::windows(duration);
+        if !speaker_merge::is_crowded(&segments)
+            || windows.len() < 2
+            || !self.model_ready(&VOICE_MODEL)
+        {
+            return Ok(segments);
+        }
+        let started = Instant::now();
+        match self.diarize_in_windows(worker, wav_path, &windows) {
+            Ok(better) if !better.is_empty() => {
+                info!(
+                    "Crowded meeting: found {} speakers in {} windows in {:.0}s",
+                    better.iter().map(|s| s.speaker).max().unwrap_or_default(),
+                    windows.len(),
+                    started.elapsed().as_secs_f64()
+                );
+                Ok(better)
+            }
+            _ if self.is_cancelled() => bail!("cancelled"),
+            Ok(_) => Ok(segments),
+            Err(e) => {
+                warn!("Could not diarize the meeting in windows: {e:#}");
+                Ok(segments)
+            }
+        }
+    }
+
+    /// Diarize each window on its own and join their speakers by voice.
+    fn diarize_in_windows(
+        &self,
+        worker: &Path,
+        wav_path: &Path,
+        windows: &[(f64, f64)],
+    ) -> Result<Vec<SpeakerSegment>> {
+        let samples = crate::audio_toolkit::read_wav_samples(wav_path)
+            .with_context(|| format!("reading {}", wav_path.display()))?;
+        let at = |secs: f64| ((secs * 16_000.0) as usize).min(samples.len());
+        let mut model = VoiceModel::load(&self.model_path(&VOICE_MODEL))?;
+        let share = (WINDOWS_PROGRESS_SHARE - DIAR_PROGRESS_SHARE) / windows.len() as f64;
+        let mut speakers = Vec::new();
+        for (window, &(start, end)) in windows.iter().enumerate() {
+            let audio = &samples[at(start)..at(end)];
+            let file = TempWav::new(audio)?;
+            let base = DIAR_PROGRESS_SHARE + share * window as f64;
+            let segments =
+                self.diarize_window(worker, &file.0, end - start, (base, base + share))?;
+            let mut turns: std::collections::BTreeMap<i32, Vec<(f64, f64)>> = Default::default();
+            for s in segments.iter().filter(|s| s.speaker > 0) {
+                turns.entry(s.speaker).or_default().push((s.start, s.end));
+            }
+            for turns in turns.into_values() {
+                speakers.push(WindowSpeaker {
+                    window,
+                    print: model.print(audio, &turns)?,
+                    turns: turns
+                        .into_iter()
+                        .map(|(a, b)| (a + start, b + start))
+                        .collect(),
+                });
+            }
+        }
+        Ok(speaker_merge::merge(&speakers))
+    }
+
+    /// Run the worker on one window, as the job's process so that cancelling
+    /// stops it.
+    fn diarize_window(
+        &self,
+        worker: &Path,
+        wav_path: &Path,
+        duration: f64,
+        progress: (f64, f64),
+    ) -> Result<Vec<SpeakerSegment>> {
+        let (child, stdout) = self.spawn_worker(worker, wav_path)?;
+        let child = Arc::new(Mutex::new(child));
+        let running = match self.job.lock().unwrap().as_mut() {
+            Some(job) if !job.cancelled => {
+                job.child = child.clone();
+                true
+            }
+            _ => false,
+        };
+        let result = if running {
+            self.read_worker_output(stdout, duration, progress)
+        } else {
+            Err(anyhow::anyhow!("cancelled"))
+        };
+        let mut child = child.lock().unwrap();
+        let _ = child.kill();
+        let _ = child.wait();
+        result
+    }
+
     /// Transcribe the meeting recording with `model_id` (loaded into Handy's
     /// shared engine for the duration) in ~60 s windows and attribute the
     /// words to `segments`' speakers. The transcript so far is sent with
@@ -1369,9 +1480,11 @@ impl MeetingManager {
             let started = Instant::now();
             let mut timed: Vec<TimedSegment> = Vec::new();
             let mut offset = 0usize;
+            let mut base = DIAR_PROGRESS_SHARE;
             self.update_job(|j| {
+                base = j.progress.max(DIAR_PROGRESS_SHARE);
                 j.stage = STAGE_TRANSCRIBING.to_string();
-                j.progress = DIAR_PROGRESS_SHARE;
+                j.progress = base;
                 j.total = total as u32;
             });
             for (i, chunk) in chunks.into_iter().enumerate() {
@@ -1387,7 +1500,7 @@ impl MeetingManager {
                 offset += chunk.len();
                 let done = i + 1;
                 let fraction = done as f64 / total as f64;
-                let progress = DIAR_PROGRESS_SHARE + (1.0 - DIAR_PROGRESS_SHARE) * fraction;
+                let progress = base + (1.0 - base) * fraction;
                 let per_chunk = started.elapsed().as_millis() as u64 / done as u64;
                 let utterances = build_utterances(&attribute_all(&timed, segments));
                 self.update_job(|j| {
@@ -1406,12 +1519,13 @@ impl MeetingManager {
         result
     }
 
-    /// Follow the worker's JSONL until it exits, forwarding progress, and
-    /// return the diarizer's speaker segments.
+    /// Follow the worker's JSONL until it exits, forwarding progress between
+    /// the two given values, and return the diarizer's speaker segments.
     fn read_worker_output(
         &self,
-        stdout: std::process::ChildStdout,
+        stdout: ChildStdout,
         duration: f64,
+        (from, to): (f64, f64),
     ) -> Result<Vec<SpeakerSegment>> {
         let mut last_error = None;
         for line in BufReader::new(stdout).lines().map_while(|l| l.ok()) {
@@ -1429,9 +1543,9 @@ impl MeetingManager {
                 }
                 WorkerEvent::Update { asr_s, diar_s } => {
                     let progress = if duration > 0.0 {
-                        (asr_s.min(diar_s) / duration).clamp(0.0, 1.0) * DIAR_PROGRESS_SHARE
+                        from + (asr_s.min(diar_s) / duration).clamp(0.0, 1.0) * (to - from)
                     } else {
-                        0.0
+                        from
                     };
                     self.update_job(|j| j.progress = progress);
                 }
@@ -1880,6 +1994,25 @@ fn audio_expires_at(diarized_at: Option<i64>, keep: bool, available: bool) -> Op
         return None;
     }
     diarized_at.map(|t| t + AUDIO_RETENTION_SECS)
+}
+
+/// A stretch of a recording in its own file, deleted when dropped.
+struct TempWav(PathBuf);
+
+impl TempWav {
+    fn new(samples: &[f32]) -> Result<Self> {
+        let file = Self(
+            std::env::temp_dir().join(format!("handy-meeting-window-{}.wav", std::process::id())),
+        );
+        crate::audio_toolkit::save_wav_file(&file.0, samples)?;
+        Ok(file)
+    }
+}
+
+impl Drop for TempWav {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
 }
 
 fn wav_duration_secs(path: &Path) -> Result<f64> {

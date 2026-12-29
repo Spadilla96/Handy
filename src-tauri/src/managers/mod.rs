@@ -5,6 +5,7 @@ pub mod meeting;
 pub mod meeting_transcript;
 pub mod model;
 pub mod model_capabilities;
+pub mod speaker_merge;
 pub mod teams;
 pub mod transcription;
 pub mod voices;
