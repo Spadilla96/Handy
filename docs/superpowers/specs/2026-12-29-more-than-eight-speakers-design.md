@@ -5,10 +5,12 @@
 **Objetivo:** separar a todas las personas en reuniones grandes sin cambiar el resultado de las pequeñas.
 
 **Enfoques**
+
 - **Por tramos + unión por voz (elegido por Sebastián):** reutiliza el diarizador y el modelo de voces.
 - Otro diarizador por agrupación (pyannote, sherpa-onnx): sin tope, pero es otra integración y no se sabe su velocidad en este PC.
 
 **Diseño**
+
 1. La reunión se procesa como siempre. Solo si salen 8 hablantes se repite por tramos.
 2. Tramos de 8 min. Un resto de menos de 2 min se suma al tramo anterior.
 3. Se unen las voces con parecido ≥ 0,60; dentro de un mismo tramo, ≥ 0,70 (duplicados del diarizador).
