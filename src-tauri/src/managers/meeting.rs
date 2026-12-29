@@ -1257,7 +1257,10 @@ impl MeetingManager {
             .unwrap_or_else(|_| Err(anyhow::anyhow!("the job crashed")))
         };
         *self.job.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        if result.is_err() && self.closing.load(Ordering::Acquire) {
+        if result.is_err()
+            && self.closing.load(Ordering::Acquire)
+            && !self.cancelled.load(Ordering::Acquire)
+        {
             info!("Handy is closing; {label} stays in the queue");
             return;
         }
@@ -1339,6 +1342,10 @@ impl MeetingManager {
         history.restore_entry(HistoryEntry {
             file_name: spec.file_name.clone(),
             saved: true,
+            title: Some(&spec.name)
+                .filter(|name| !name.is_empty())
+                .unwrap_or(&entry.title)
+                .clone(),
             ..entry.clone()
         })?;
         Ok(true)

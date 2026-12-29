@@ -285,6 +285,8 @@ pub struct TranscriptionManager {
     /// Batch transcriptions waiting for the engine. Queued jobs let them pass
     /// between chunks; see [`JobModel::ready`].
     engine_waiters: Arc<AtomicU64>,
+    /// Queued jobs transcribing now. The model isn't unloaded under them.
+    active_jobs: Arc<AtomicU64>,
 }
 
 /// Ends a batch transcription's hold on the engine, however it ends.
@@ -331,6 +333,7 @@ pub struct JobModel {
 
 impl JobModel {
     pub fn new(tm: Arc<TranscriptionManager>, id: &str) -> Self {
+        tm.active_jobs.fetch_add(1, Ordering::AcqRel);
         Self {
             tm,
             id: id.to_string(),
@@ -365,6 +368,16 @@ impl Drop for JobModel {
         if self.reload_pending || (self.loaded && self.id != selected) {
             self.tm.reload_model_on_next_use();
         }
+        self.tm.active_jobs.fetch_sub(1, Ordering::AcqRel);
+        // A dictation under way counts on the model and unloads it itself.
+        let recording = self
+            .tm
+            .app_handle
+            .try_state::<Arc<AudioRecordingManager>>()
+            .is_some_and(|a| a.is_recording());
+        if !recording && self.tm.engine_waiters.load(Ordering::Acquire) == 0 {
+            self.tm.maybe_unload_immediately("queued job");
+        }
     }
 }
 
@@ -388,6 +401,7 @@ impl TranscriptionManager {
             active_engine_lease: Arc::new(AtomicU64::new(0)),
             batch_lease: Arc::new(AtomicU64::new(0)),
             engine_waiters: Arc::new(AtomicU64::new(0)),
+            active_jobs: Arc::new(AtomicU64::new(0)),
         };
 
         // Start the idle watcher
@@ -599,6 +613,9 @@ impl TranscriptionManager {
 
     /// Unloads the model immediately if the setting is enabled and the model is loaded
     pub fn maybe_unload_immediately(&self, context: &str) {
+        if self.active_jobs.load(Ordering::Acquire) != 0 {
+            return;
+        }
         let settings = get_settings(&self.app_handle);
         if settings.model_unload_timeout == ModelUnloadTimeout::Immediately
             && self.is_model_loaded()
@@ -1365,7 +1382,16 @@ impl TranscriptionManager {
         // model is loading or in use by a queued job. If the engine panics, we
         // simply don't put it back (effectively unloading it) instead of
         // poisoning the mutex.
-        let (mut engine, _lease) = self.acquire_engine()?;
+        let (mut engine, _lease) = match self.acquire_engine() {
+            Ok(acquired) => acquired,
+            Err(e) => {
+                // It was loaded when the recording started, but a queued job
+                // ended and took its model with it.
+                warn!("{e} Loading the selected model.");
+                self.ensure_model(&get_settings(&self.app_handle).selected_model)?;
+                self.acquire_engine()?
+            }
+        };
 
         // Get current settings for configuration
         let settings = get_settings(&self.app_handle);
