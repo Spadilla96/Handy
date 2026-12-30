@@ -280,7 +280,6 @@ const SEARCH_SECS: usize = 5;
 pub(crate) fn split_at_quiet_points(samples: &[f32]) -> Vec<&[f32]> {
     let chunk = CHUNK_SECS * SAMPLE_RATE;
     let search = SEARCH_SECS * SAMPLE_RATE;
-    let frame = SAMPLE_RATE / 20;
     let mut out = Vec::new();
     let mut start = 0;
     while start < samples.len() {
@@ -289,22 +288,29 @@ pub(crate) fn split_at_quiet_points(samples: &[f32]) -> Vec<&[f32]> {
             out.push(&samples[start..]);
             break;
         }
-        let from = target - search;
-        let mut best = target;
-        let mut best_energy = f32::MAX;
-        let mut pos = from;
-        while pos + frame <= target {
-            let energy: f32 = samples[pos..pos + frame].iter().map(|s| s * s).sum();
-            if energy < best_energy {
-                best_energy = energy;
-                best = pos + frame / 2;
-            }
-            pos += frame;
-        }
+        let best = quietest_point(samples, target - search, target);
         out.push(&samples[start..best]);
         start = best;
     }
     out
+}
+
+/// Middle of the quietest 50 ms frame of `samples[from..to]`, or `to` if that
+/// is shorter than a frame.
+pub(crate) fn quietest_point(samples: &[f32], from: usize, to: usize) -> usize {
+    let frame = SAMPLE_RATE / 20;
+    let mut best = to;
+    let mut best_energy = f32::MAX;
+    let mut pos = from;
+    while pos + frame <= to {
+        let energy: f32 = samples[pos..pos + frame].iter().map(|s| s * s).sum();
+        if energy < best_energy {
+            best_energy = energy;
+            best = pos + frame / 2;
+        }
+        pos += frame;
+    }
+    best
 }
 
 #[tauri::command]

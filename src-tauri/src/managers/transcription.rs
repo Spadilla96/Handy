@@ -3,7 +3,9 @@ use crate::audio_toolkit::{
     remove_filler_words, OutputLanguageEvidence,
 };
 use crate::managers::audio::AudioRecordingManager;
+use crate::managers::meeting_transcript::{TimedSegment, TimedWord};
 use crate::managers::model::{EngineType, ModelManager};
+use crate::managers::stuck_audio::{drop_repeated_end, run_in_parts, Outcome};
 use crate::settings::{
     get_settings, AppSettings, ModelUnloadTimeout, OrtAcceleratorSetting,
     TranscribeAcceleratorSetting,
@@ -21,7 +23,7 @@ use tauri::{AppHandle, Emitter, Manager};
 use tauri_specta::Event;
 use transcribe_cpp::{
     Backend, Feature, Model, ModelOptions, RunExtension, RunOptions, Session, StreamOptions, Task,
-    TimestampKind, WhisperRunOptions,
+    TimestampKind, Transcript, WhisperRunOptions,
 };
 use transcribe_rs::{
     onnx::{
@@ -1514,17 +1516,26 @@ impl TranscriptionManager {
                             run_options.family.is_some()
                         );
 
-                        session
-                            .run(&audio, &run_options)
-                            .map(|t| {
-                                // Whisper's audio-based LID (auto mode only;
-                                // `None` when a language hint was passed).
-                                model_detected_language = t.language;
-                                t.text
-                            })
-                            .map_err(|e| {
+                        let parts = run_in_parts(&audio, &mut |part: &[f32]| {
+                            run_outcome(session.run(part, &run_options)).map_err(|e| {
                                 anyhow::anyhow!("transcribe-cpp transcription failed: {}", e)
                             })
+                        })?;
+                        let mut texts: Vec<String> = Vec::new();
+                        for part in parts {
+                            let t = part.result;
+                            // Whisper's audio-based LID (auto mode only;
+                            // `None` when a language hint was passed).
+                            if model_detected_language.is_none() {
+                                model_detected_language = t.language;
+                            }
+                            texts.push(if part.stuck {
+                                drop_repeated_end(&t.text)
+                            } else {
+                                t.text
+                            });
+                        }
+                        Ok(texts.join(" "))
                     }
                     LoadedEngine::Parakeet(parakeet_engine) => {
                         let params = ParakeetParams {
@@ -1715,12 +1726,7 @@ impl TranscriptionManager {
     /// (Whisper can't: its segments come without words). Never translates,
     /// and skips the text post-processing of [`Self::transcribe`] (it would
     /// break the timing).
-    pub fn transcribe_timed(
-        &self,
-        audio: &[f32],
-    ) -> Result<Vec<crate::managers::meeting_transcript::TimedSegment>> {
-        use crate::managers::meeting_transcript::{TimedSegment, TimedWord};
-
+    pub fn transcribe_timed(&self, audio: &[f32]) -> Result<Vec<TimedSegment>> {
         self.touch_activity();
         if audio.is_empty() {
             return Ok(Vec::new());
@@ -1770,116 +1776,37 @@ impl TranscriptionManager {
                     ..Default::default()
                 }
             };
-            let transcript = match session.run(audio, &run_options(kind)) {
-                Ok(t) => t,
-                Err(e) if kind != TimestampKind::Segment => {
-                    warn!("{kind:?} timestamps failed ({e}); using segment timestamps");
-                    session
-                        .run(audio, &run_options(TimestampKind::Segment))
-                        .map_err(|e| {
-                            anyhow::anyhow!("transcribe-cpp transcription failed: {}", e)
-                        })?
+            let parts = run_in_parts(audio, &mut |part: &[f32]| {
+                match run_outcome(session.run(part, &run_options(kind))) {
+                    Err(e) if kind != TimestampKind::Segment => {
+                        warn!("{kind:?} timestamps failed ({e}); using segment timestamps");
+                        run_outcome(session.run(part, &run_options(TimestampKind::Segment)))
+                    }
+                    outcome => outcome,
                 }
-                Err(e) => return Err(anyhow::anyhow!("transcribe-cpp transcription failed: {}", e)),
-            };
+                .map_err(|e| anyhow::anyhow!("transcribe-cpp transcription failed: {}", e))
+            })?;
 
-            let secs = |ms: i64| ms as f64 / 1000.0;
-            // (segment index, word): from the words list, or built from the
-            // tokens when only those are timed.
-            let mut words: Vec<(i32, TimedWord)> = transcript
-                .words
-                .iter()
-                .map(|w| {
-                    let word = TimedWord {
-                        text: w.text.trim().to_string(),
-                        start: secs(w.t0_ms),
-                        end: secs(w.t1_ms),
-                    };
-                    (w.seg_index, word)
-                })
-                .collect();
-            if words.is_empty() {
-                let mut last_word: Option<(i32, i32)> = None;
-                for t in &transcript.tokens {
-                    if t.word_index < 0 {
+            let mut segments = Vec::new();
+            for part in parts {
+                let shift = part.offset as f64 / 16_000.0;
+                let audio_secs = part.len as f64 / 16_000.0;
+                let found = if part.stuck {
+                    // The timing of a stuck run isn't reliable.
+                    let text = drop_repeated_end(&part.result.text);
+                    if text.is_empty() {
                         continue;
                     }
-                    let key = (t.seg_index, t.word_index);
-                    match words.last_mut() {
-                        Some((_, w)) if last_word == Some(key) => {
-                            w.text.push_str(t.text.trim());
-                            w.end = secs(t.t1_ms);
-                        }
-                        _ => words.push((
-                            t.seg_index,
-                            TimedWord {
-                                text: t.text.trim().to_string(),
-                                start: secs(t.t0_ms),
-                                end: secs(t.t1_ms),
-                            },
-                        )),
-                    }
-                    last_word = Some(key);
-                }
-            }
-            words.retain(|(_, w)| !w.text.is_empty());
-
-            let mut segments: Vec<TimedSegment> = transcript
-                .segments
-                .iter()
-                .enumerate()
-                .map(|(i, s)| TimedSegment {
-                    text: s.text.trim().to_string(),
-                    start: secs(s.t0_ms),
-                    end: secs(s.t1_ms),
-                    words: words
-                        .iter()
-                        .filter(|(seg, _)| *seg == i as i32)
-                        .map(|(_, w)| w.clone())
-                        .collect(),
-                })
-                .collect();
-            let n_segments = segments.len() as i32;
-            let stray: Vec<TimedWord> = words
-                .iter()
-                .filter(|(seg, _)| *seg < 0 || *seg >= n_segments)
-                .map(|(_, w)| w.clone())
-                .collect();
-            if let (Some(first), Some(last)) = (stray.first(), stray.last()) {
-                // Words not tied to a segment: keep them in one of their own.
-                let text: Vec<&str> = stray.iter().map(|w| w.text.as_str()).collect();
-                let segment = TimedSegment {
-                    text: text.join(" "),
-                    start: first.start,
-                    end: last.end,
-                    words: stray.clone(),
+                    vec![TimedSegment {
+                        text,
+                        start: 0.0,
+                        end: audio_secs,
+                        words: Vec::new(),
+                    }]
+                } else {
+                    timed_segments(&part.result, audio_secs)
                 };
-                segments.push(segment);
-                segments.sort_by(|a, b| a.start.total_cmp(&b.start));
-            }
-            if segments.is_empty() && !transcript.text.trim().is_empty() {
-                // No timing at all: the whole window is one segment.
-                segments.push(TimedSegment {
-                    text: transcript.text.trim().to_string(),
-                    start: 0.0,
-                    end: audio.len() as f64 / 16_000.0,
-                    words: Vec::new(),
-                });
-            }
-
-            debug!(
-                "Timed transcription: kind={:?}, {} segments, {} timed words",
-                transcript.timestamp_kind,
-                segments.len(),
-                words.len()
-            );
-            for s in &segments {
-                debug!(
-                    "  [{:.2}-{:.2}] {}",
-                    s.start,
-                    s.end,
-                    crate::utils::redact_text(&s.text)
-                );
+                segments.extend(found.into_iter().map(|s| s.shifted(shift)));
             }
             Ok(segments)
         }));
@@ -2012,6 +1939,125 @@ impl StreamPerf {
     fn compute_secs(&self) -> f64 {
         self.stream_compute_elapsed.as_secs_f64()
     }
+}
+
+/// Tell a run on which the model got stuck, which is worth trying on shorter
+/// audio, from a real failure.
+fn run_outcome(
+    result: transcribe_cpp::Result<Transcript>,
+) -> transcribe_cpp::Result<Outcome<Transcript>> {
+    use transcribe_cpp::Error;
+    match result {
+        Ok(transcript) => Ok(Outcome::Done(transcript)),
+        Err(Error::OutputTruncated { partial, .. } | Error::OutputRepetition { partial, .. }) => {
+            Ok(Outcome::Stuck(partial.map(|t| *t)))
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// The segments of a transcript of `audio_secs` of audio, with their timed
+/// words when it has them.
+fn timed_segments(transcript: &Transcript, audio_secs: f64) -> Vec<TimedSegment> {
+    let secs = |ms: i64| ms as f64 / 1000.0;
+    // (segment index, word): from the words list, or built from the
+    // tokens when only those are timed.
+    let mut words: Vec<(i32, TimedWord)> = transcript
+        .words
+        .iter()
+        .map(|w| {
+            let word = TimedWord {
+                text: w.text.trim().to_string(),
+                start: secs(w.t0_ms),
+                end: secs(w.t1_ms),
+            };
+            (w.seg_index, word)
+        })
+        .collect();
+    if words.is_empty() {
+        let mut last_word: Option<(i32, i32)> = None;
+        for t in &transcript.tokens {
+            if t.word_index < 0 {
+                continue;
+            }
+            let key = (t.seg_index, t.word_index);
+            match words.last_mut() {
+                Some((_, w)) if last_word == Some(key) => {
+                    w.text.push_str(t.text.trim());
+                    w.end = secs(t.t1_ms);
+                }
+                _ => words.push((
+                    t.seg_index,
+                    TimedWord {
+                        text: t.text.trim().to_string(),
+                        start: secs(t.t0_ms),
+                        end: secs(t.t1_ms),
+                    },
+                )),
+            }
+            last_word = Some(key);
+        }
+    }
+    words.retain(|(_, w)| !w.text.is_empty());
+
+    let mut segments: Vec<TimedSegment> = transcript
+        .segments
+        .iter()
+        .enumerate()
+        .map(|(i, s)| TimedSegment {
+            text: s.text.trim().to_string(),
+            start: secs(s.t0_ms),
+            end: secs(s.t1_ms),
+            words: words
+                .iter()
+                .filter(|(seg, _)| *seg == i as i32)
+                .map(|(_, w)| w.clone())
+                .collect(),
+        })
+        .collect();
+    let n_segments = segments.len() as i32;
+    let stray: Vec<TimedWord> = words
+        .iter()
+        .filter(|(seg, _)| *seg < 0 || *seg >= n_segments)
+        .map(|(_, w)| w.clone())
+        .collect();
+    if let (Some(first), Some(last)) = (stray.first(), stray.last()) {
+        // Words not tied to a segment: keep them in one of their own.
+        let text: Vec<&str> = stray.iter().map(|w| w.text.as_str()).collect();
+        let segment = TimedSegment {
+            text: text.join(" "),
+            start: first.start,
+            end: last.end,
+            words: stray.clone(),
+        };
+        segments.push(segment);
+        segments.sort_by(|a, b| a.start.total_cmp(&b.start));
+    }
+    if segments.is_empty() && !transcript.text.trim().is_empty() {
+        // No timing at all: the whole window is one segment.
+        segments.push(TimedSegment {
+            text: transcript.text.trim().to_string(),
+            start: 0.0,
+            end: audio_secs,
+            words: Vec::new(),
+        });
+    }
+
+    debug!(
+        "Timed transcription: kind={:?}, {} segments, {} timed words",
+        transcript.timestamp_kind,
+        segments.len(),
+        words.len()
+    );
+    for s in &segments {
+        debug!(
+            "  [{:.2}-{:.2}] {}",
+            s.start,
+            s.end,
+            crate::utils::redact_text(&s.text)
+        );
+    }
+    segments
 }
 
 fn real_time_factor(audio_secs: f64, compute_secs: f64) -> f64 {
